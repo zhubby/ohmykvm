@@ -68,6 +68,8 @@ def build(repository, release, web, notices, output, version, target):
     def tree(prefix, root):
         directory(root)
         for path in sorted(root.rglob("*")):
+            if prefix == "packaging/scripts" and ("__pycache__" in path.relative_to(root).parts or path.suffix in (".pyc", ".pyo")):
+                continue
             kind = path.lstat().st_mode
             if stat.S_ISLNK(kind) or not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
                 raise ValueError("symlinks and special files cannot enter release archives")

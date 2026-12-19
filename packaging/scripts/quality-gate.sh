@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Reproducible software gate for stages 0-7. Hardware is intentionally absent.
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SOAK_SECONDS=${SOAK_SECONDS:-0}
 RUN_E2E=${RUN_E2E:-1}

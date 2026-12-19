@@ -156,6 +156,14 @@ class PackageTests(unittest.TestCase):
             self.build()
         self.assertFalse((self.root / "output.tar.gz").exists())
 
+    def test_python_caches_are_excluded_from_archive(self):
+        cache = self.repo / "packaging/scripts/__pycache__"
+        cache.mkdir()
+        (cache / "generated.cpython-313.pyc").write_bytes(b"local interpreter cache")
+        (self.repo / "packaging/scripts/legacy.pyc").write_bytes(b"legacy cache")
+        _, manifest = self.build()
+        self.assertFalse(any("__pycache__" in name or name.endswith(".pyc") for name in manifest["files"]))
+
     def test_writer_rejects_missing_installation_and_recovery_files(self):
         for name in sorted(PACKAGE.REQUIRED_FILES):
             if not name.startswith("packaging/"):
