@@ -16,41 +16,67 @@ function Brand() {
   return <div className="brand"><Cast size={23} strokeWidth={2.5} />ohmykvm</div>
 }
 
+type AuthInfo = { dev_mode: boolean; initialized: boolean }
+type SessionState = 'checking' | 'opening' | 'open' | 'closed' | 'closing' | 'failed' | 'retry'
+
 export default function App() {
-  const [session, setSession] = useState<'opening' | 'open' | 'closed' | 'closing' | 'failed' | 'retry'>(
-    () => localStorage.getItem(signedOut) ? 'closed' : 'opening',
-  )
+  const [session, setSession] = useState<SessionState>('checking')
+  const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null)
   const endSession = useCallback(() => {
     localStorage.setItem(signedOut, '1')
     setSession('closed')
   }, [])
+  const openSession = useCallback(() => {
+    localStorage.removeItem(signedOut)
+    setSession('open')
+  }, [])
 
   useEffect(() => {
-    if (session !== 'opening' && session !== 'closing') return
-    const login = session === 'opening'
+    if (session !== 'checking' && session !== 'opening' && session !== 'closing') return
     let stopped = false
+    const controller = new AbortController()
+    const request = (url: string, options: RequestInit = {}) => fetch(url, {
+      ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    })
     const run = async () => {
       if (stopped) return
       try {
-        const response = await fetch('/api/v1/auth/' + (login ? 'login' : 'logout'), {
-          method: 'POST', headers: { 'Content-Type': 'application/json', ...(login ? {} : { 'X-CSRF-Token': csrfToken() ?? '' }) }, body: '{}', signal: AbortSignal.timeout(5000),
-        })
-        if (stopped) return
-        if (!response.ok && (login || response.status !== 401)) throw new Error()
-        if (login) {
-          localStorage.removeItem(signedOut)
-          setSession('open')
-        } else {
-          endSession()
+        if (session === 'closing') {
+          const response = await request('/api/v1/auth/logout', {
+            method: 'POST', headers: { 'X-CSRF-Token': csrfToken() ?? '' },
+          })
+          if (!response.ok && response.status !== 401) throw new Error()
+          if (!stopped) endSession()
+          return
         }
+        const status = await request('/api/v1/auth/status')
+        if (!status.ok) throw new Error()
+        const info: AuthInfo = await status.json()
+        if (stopped) return
+        setAuthInfo(info)
+        const current = await request('/api/v1/me')
+        if (current.ok) {
+          if (!stopped) openSession()
+          return
+        }
+        if (current.status !== 401) throw new Error()
+        if (!info.dev_mode || (session === 'checking' && localStorage.getItem(signedOut))) {
+          if (!stopped) setSession('closed')
+          return
+        }
+        const response = await request('/api/v1/auth/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        })
+        if (!response.ok) throw new Error()
+        if (!stopped) openSession()
       } catch {
-        if (!stopped) setSession(login ? 'failed' : 'retry')
+        if (!stopped) setSession(session === 'closing' ? 'retry' : 'failed')
       }
     }
     // React StrictMode may dispose the first effect before the request starts.
     queueMicrotask(run)
-    return () => { stopped = true }
-  }, [session, endSession])
+    return () => { stopped = true; controller.abort() }
+  }, [session, endSession, openSession])
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -64,20 +90,109 @@ export default function App() {
     return <Console onSessionEnd={endSession} logout={() => setSession('closing')} />
   }
   const messages = {
+    checking: '正在检查本机会话',
     opening: '正在连接本机模拟器',
     closing: '正在退出会话',
     closed: '会话已结束',
-    failed: '无法连接模拟器，请检查本机服务',
+    failed: '无法连接服务，请检查本机服务',
     retry: '本页已停止输入，服务端尚未确认退出',
   }
+  const credentialsRequired = session === 'closed' && authInfo && !authInfo.dev_mode
   return <main className="welcome">
     <Brand />
-    <h1 role="status">{messages[session]}</h1>
-    {(session === 'closed' || session === 'failed') &&
-      <button className="primary" onClick={() => setSession('opening')}>进入模拟器 <ArrowRight /></button>}
-    {session === 'retry' &&
-      <button className="primary" onClick={() => setSession('closing')}>重试退出</button>}
+    {credentialsRequired
+      ? <AuthForm initialized={authInfo.initialized} onSuccess={openSession}
+          onInitialized={() => setAuthInfo({ ...authInfo, initialized: true })} />
+      : <>
+          <h1 role="status">{messages[session]}</h1>
+          {session === 'closed' && authInfo?.dev_mode &&
+            <button className="primary" onClick={() => setSession('opening')}>进入模拟器 <ArrowRight /></button>}
+          {session === 'failed' &&
+            <button className="primary" onClick={() => setSession('checking')}>重新连接 <ArrowRight /></button>}
+          {session === 'retry' &&
+            <button className="primary" onClick={() => setSession('closing')}>重试退出</button>}
+        </>}
   </main>
+}
+
+function AuthForm({ initialized, onSuccess, onInitialized }: {
+  initialized: boolean; onSuccess: () => void; onInitialized: () => void
+}) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (pending) return
+    setError('')
+    const passwordBytes = new TextEncoder().encode(password).length
+    if (passwordBytes < 12 || passwordBytes > 1024) {
+      setError('密码长度须为 12–1024 字节')
+      return
+    }
+    if (!initialized && password !== confirmation) {
+      setError('两次输入的密码不一致')
+      return
+    }
+    setPending(true)
+    const controller = new AbortController()
+    request.current = controller
+    const authenticate = (action: string) => fetch('/api/v1/auth/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    })
+    try {
+      if (!initialized) {
+        const response = await authenticate('setup')
+        if (response.status === 409) {
+          onInitialized()
+          setError('管理员已初始化，请使用已有账号登录')
+          return
+        }
+        if (response.status === 429) throw new Error('请求过于频繁，请稍后重试')
+        if (!response.ok) throw new Error('初始化失败，请检查账号格式后重试')
+        onInitialized()
+      }
+      const response = await authenticate('login')
+      if (response.status === 401) throw new Error('账号或密码错误')
+      if (response.status === 429) throw new Error('请求过于频繁，请稍后重试')
+      if (!response.ok) throw new Error('登录失败，请稍后重试')
+      if (!controller.signal.aborted) onSuccess()
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error && failure.name === 'Error' ? failure.message : '无法连接服务，请稍后重试')
+      }
+    } finally {
+      setPassword('')
+      setConfirmation('')
+      setPending(false)
+    }
+  }
+  return <form className="auth-form panel" onSubmit={submit} aria-busy={pending}>
+    <h1>{initialized ? '本机登录' : '初始化管理员'}</h1>
+    <p>{initialized ? '输入管理员账号和密码以进入控制台。' : '首次启动需要创建管理员账号，没有默认密码。'}</p>
+    <label>账号<input name="username" autoComplete="username" required maxLength={64}
+      pattern={'[A-Za-z0-9_.\\-]+'} title="使用英文字母、数字、下划线、点或短横线"
+      value={username} onChange={event => setUsername(event.target.value)} disabled={pending} /></label>
+    <label>密码<input name="password" type="password" required
+      autoComplete={initialized ? 'current-password' : 'new-password'}
+      aria-describedby="password-help" value={password}
+      onChange={event => setPassword(event.target.value)} disabled={pending} /></label>
+    <p id="password-help">密码长度为 12–1024 字节。</p>
+    {!initialized && <label>确认密码<input name="confirmation" type="password" autoComplete="new-password"
+      required value={confirmation} onChange={event => setConfirmation(event.target.value)} disabled={pending} /></label>}
+    {error && <p role="alert">{error}</p>}
+    <button className="primary" type="submit" disabled={pending}>
+      {pending ? '正在处理' : initialized ? '登录' : '创建管理员并登录'}<ArrowRight />
+    </button>
+    <p>仅限本机访问，视频和键鼠仍使用模拟设备。</p>
+  </form>
 }
 
 function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: () => void }) {

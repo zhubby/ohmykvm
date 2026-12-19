@@ -9,6 +9,8 @@ User=ohmykvm
 Group=ohmykvm
 SupplementaryGroups=video,input
 EnvironmentFile=-/etc/ohmykvm/ohmykvm.env
+Environment=OHMYKVM_DATABASE=/var/lib/ohmykvm/ohmykvm.sqlite3
+Environment=OHMYKVM_WEB_DIST=/usr/lib/ohmykvm/current/web
 ExecStart=/usr/lib/ohmykvm/current/kvm-server
 Restart=on-failure
 RestartSec=2

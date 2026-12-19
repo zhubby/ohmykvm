@@ -9,8 +9,8 @@ ConditionDirectoryNotEmpty=/sys/class/udc
 Type=oneshot
 RemainAfterExit=yes
 User=root
-ExecStart=/usr/lib/ohmykvm/configfs-hid setup
-ExecStop=/usr/lib/ohmykvm/configfs-hid teardown
+ExecStart=/usr/lib/ohmykvm/configfs-hidg setup
+ExecStop=/usr/lib/ohmykvm/configfs-hidg teardown
 
 [Install]
 WantedBy=multi-user.target

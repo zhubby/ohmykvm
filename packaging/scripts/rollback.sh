@@ -10,9 +10,9 @@ while (($#)); do case $1 in --dry-run) DRY_RUN=1; shift ;; -h|--help) printf 'us
 current=$(readlink -f "$APP_DIR/current" 2>/dev/null || true)
 previous=''
 if [[ -d "$APP_DIR/releases" ]]; then
-    previous=$(find "$APP_DIR/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' |
-        sort -nr |
-        while read -r timestamp path; do
+    previous=$(ls -dt "$APP_DIR"/releases/* 2>/dev/null |
+        while IFS= read -r path; do
+            [[ -d "$path" ]] || continue
             [[ $(readlink -f "$path" 2>/dev/null || true) == "$current" ]] && continue
             printf '%s\n' "$path"
             break
@@ -27,6 +27,8 @@ if [[ -z $previous ]]; then
     fi
 fi
 run ln -sfn "$previous" "$APP_DIR/rollback-next"
-run mv -Tf "$APP_DIR/rollback-next" "$APP_DIR/current"
+run rm -f "$APP_DIR/current"
+run ln -s "$previous" "$APP_DIR/current"
+run rm -f "$APP_DIR/rollback-next"
 run systemctl restart ohmykvm.service
 printf 'rolled back to %s\n' "$previous"

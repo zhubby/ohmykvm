@@ -110,3 +110,12 @@ footer { padding: 20px 0 32px; color: var(--muted); font-size: 13px; }
   aside .panel { padding: 16px; }
   .controls p { margin: 10px 0 12px; }
 }
+
+.auth-form { width: min(100%, 420px); display: grid; gap: 16px; padding: 28px; text-align: left; }
+.auth-form p { color: var(--muted); font-size: 13px; }
+.auth-form label { display: grid; gap: 6px; color: #c5d5da; }
+.auth-form input { width: 100%; min-height: 42px; border: 1px solid #32424d; border-radius: 7px; padding: 9px 12px; background: #090e14; color: #e8efed; font: inherit; }
+.auth-form input:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.auth-form [role="alert"] { color: #ffb498; }
+.auth-form #password-help { margin-top: -10px; }
+.auth-form button { min-width: 0; }

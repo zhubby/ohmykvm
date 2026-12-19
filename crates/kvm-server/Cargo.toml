@@ -7,9 +7,14 @@ publish = false
 [dependencies]
 async-stream = "0.3"
 axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+rustls = "0.23"
 font8x8 = "0.3"
 jpeg-encoder = "0.6"
+kvm-agent = { path = "../kvm-agent" }
+kvm-protocol = { path = "../kvm-protocol" }
 kvm-security = { path = "../kvm-security" }
+rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
@@ -17,4 +22,6 @@ tower-http = { version = "0.6", features = ["fs"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
+http-body-util = "0.1"
 tokio = { version = "1", features = ["test-util"] }
+tower = "0.5"

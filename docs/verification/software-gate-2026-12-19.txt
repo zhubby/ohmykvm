@@ -1,0 +1,201 @@
+== Rust format ==
+== Rust clippy ==
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+== Rust tests ==
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/build/kvm-agent/4b8b27c851d103a9/out/kvm_agent-4b8b27c851d103a9)
+
+running 13 tests
+test hid_backend::tests::failed_write_requires_explicit_recovery_and_never_replays_motion ... ok
+test hid_backend::tests::file_backend_clears_both_interfaces_before_first_input ... ok
+test hid_backend::tests::independent_deadline_releases_input_without_more_messages ... ok
+test hid_backend::tests::stale_release_replay_and_expired_heartbeat_cannot_affect_new_lease ... ok
+test tests::alternating_power_actions_cannot_bypass_cooldown_or_overlap_pulses ... ok
+test tests::capabilities_distinguish_available_unknown_and_offline ... ok
+test tests::capture_faults_are_visible_and_recovery_is_deterministic ... ok
+test hid_backend::tests::release_attempts_mouse_even_when_keyboard_fails ... ok
+test hid_backend::tests::short_reports_fail_without_sending_a_second_fragment ... ok
+test hid_backend::tests::watchdog_retries_only_release_after_write_failure ... ok
+test tests::duplicate_and_blank_power_action_names_are_rejected ... ok
+test tests::hid_offline_and_release_clear_stale_state ... ok
+test tests::power_actions_are_allowlisted_and_rate_limited ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/kvm-protocol/28adda8bc079136c/out/kvm_protocol-28adda8bc079136c)
+
+running 2 tests
+test tests::unavailable_capability_never_fakes_a_value ... ok
+test tests::input_roundtrip_and_validation_are_versioned ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/kvm-security/784d2d78c79ed07a/out/kvm_security-784d2d78c79ed07a)
+
+running 6 tests
+test tests::origin_requires_exact_match_for_mutations_and_websockets ... ok
+test tests::roles_and_rate_limits_are_enforced ... ok
+test tests::audit_details_redact_secrets ... ok
+test tests::session_tokens_are_signed_and_expire ... ok
+test tests::session_store_supports_roles_revocation_and_snapshots ... ok
+test tests::argon2_hash_verifies_and_uses_salt ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running unittests src/main.rs (target/debug/build/kvm-server/8039ddf4d53325f8/out/kvm_server-8039ddf4d53325f8)
+
+running 31 tests
+test auth_tests::initialization_credentials_have_bounded_input ... ok
+test control::tests::only_the_connected_owner_can_control_or_release ... ok
+test control::tests::logout_and_session_expiration_close_streams_and_clear_reports ... ok
+test control::tests::late_input_release_and_disconnect_cannot_affect_the_next_lease ... ok
+test hid::tests::drag_carries_buttons_but_never_replays_motion_or_wheel ... ok
+test control::tests::valid_heartbeat_extends_deadline_but_replays_and_input_do_not ... ok
+test hid::tests::malformed_events_leave_both_reports_unchanged ... ok
+test hid::tests::release_all_emits_two_neutral_reports_each_time ... ok
+test hid::tests::modifiers_and_duplicate_presses_do_not_consume_key_slots ... ok
+test control::tests::watchdog_releases_silent_owner_and_keeps_idle_viewer ... ok
+test http_tests::rate_limit_clock_uses_the_process_monotonic_origin ... ok
+test http_tests::auth_origin_csrf_and_session_revocation_are_enforced_at_http_boundary ... ok
+test auth_tests::operator_cannot_read_audit_and_development_cannot_initialize_admin ... ok
+test storage::tests::audit_is_redacted_even_when_details_were_inserted_directly ... ok
+test storage::tests::failed_audit_does_not_commit_session_changes ... ok
+test auth_tests::video_connections_are_bounded_and_dropping_a_response_returns_its_slot ... ok
+test http_tests::viewer_role_cannot_request_a_control_lease ... ok
+test storage::tests::newer_database_schema_is_rejected ... ok
+test tls::tests::tls_requires_complete_configuration_and_an_exact_https_origin ... ok
+test storage::tests::session_revocation_and_audit_persist_atomically ... ok
+test http_tests::login_rate_limit_ignores_untrusted_forwarded_headers ... ok
+test video::tests::first_frame_is_a_valid_jpeg_with_expected_dimensions ... ok
+test auth_tests::failed_logout_is_retryable_and_cannot_restore_access_after_audit_failure ... ok
+test storage::tests::initialization_and_its_audit_roll_back_together ... ok
+test auth_tests::concurrent_initialization_creates_one_admin ... ok
+test storage::tests::first_admin_and_schema_persist_across_reopen ... ok
+test auth_tests::tls_origin_is_fixed_and_cookies_are_secure ... ok
+test video::tests::simulator_pauses_without_subscribers ... ok
+test video::tests::last_viewer_leaving_during_encoding_does_not_stop_future_streams ... ok
+test auth_tests::initialization_password_auth_audit_restart_and_logout_are_persistent ... ok
+test auth_tests::sqlite_lock_wait_does_not_delay_the_control_watchdog ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.67s
+
+   Doc-tests kvm_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kvm_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kvm_security
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== Web build and type check ==
+
+> ohmykvm-web@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 1671 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.46 kB │ gzip:  0.30 kB
+dist/assets/index-BZpn1KNt.css    5.24 kB │ gzip:  1.92 kB
+dist/assets/index-C8d0hnWG.js   244.13 kB │ gzip: 77.57 kB
+✓ built in 641ms
+== Playwright ==
+
+> ohmykvm-web@0.1.0 test
+> playwright test
+
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+[WebServer]      Running `target/debug/kvm-server`
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+[WebServer]      Running `target/debug/kvm-server`
+
+Running 4 tests using 1 worker
+
+(node:72214) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [simulator] › tests/console.spec.ts:25:1 › 两个独立会话交接控制权，失焦时释放按键和鼠标 (4.2s)
+  ✓  2 [simulator] › tests/console.spec.ts:60:1 › 退出会话终止已打开的视频流，重新进入时只读 (883ms)
+(node:72265) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  3 [authentication] › tests/auth.spec.ts:3:1 › 首次初始化、密码登录、刷新恢复与退出后只读 (2.0s)
+  ✓  4 [authentication] › tests/auth.spec.ts:45:1 › 初始化冲突与登录限流给出可重试提示 (263ms)
+
+  4 passed (15.7s)
+== TLS integration ==
+TLS integration passed with certificate verification, secure cookies and SIGTERM shutdown
+== Packaging shell syntax ==
+== Packaging dry-run ==
+== Release build and staged deployment test ==
+   Compiling libc v0.2.191
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling pkg-config v0.3.34
+   Compiling dunce v1.0.5
+   Compiling slab v0.4.12
+   Compiling aws-lc-rs v1.20.0
+   Compiling tokio-util v0.7.20
+   Compiling equivalent v1.0.3
+   Compiling zeroize v1.9.2
+   Compiling hashbrown v0.17.2
+   Compiling fnv v1.0.7
+   Compiling futures-util v0.3.34
+   Compiling rustls-pki-types v1.16.0
+   Compiling futures-channel v0.3.34
+   Compiling rustls v0.23.49
+   Compiling untrusted v0.9.0
+   Compiling vcpkg v0.2.15
+   Compiling autocfg v1.5.2
+   Compiling rustversion v1.0.23
+   Compiling once_cell v1.21.4
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.16.1
+   Compiling jobserver v0.1.35
+   Compiling fs-err v3.3.2
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling fallible-iterator v0.3.0
+   Compiling either v1.19.0
+   Compiling cc v1.15.0
+   Compiling indexmap v2.15.0
+   Compiling kvm-security v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-security)
+   Compiling kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+   Compiling hashlink v0.11.1
+   Compiling h2 v0.4.21
+   Compiling cmake v0.1.58
+   Compiling arc-swap v1.9.5
+   Compiling tower v0.5.3
+   Compiling aws-lc-sys v0.48.0
+   Compiling libsqlite3-sys v0.36.0
+   Compiling tokio-tungstenite v0.29.0
+   Compiling tower-http v0.6.11
+   Compiling hyper v1.13.1
+   Compiling hyper-util v0.1.22
+   Compiling axum v0.8.9
+   Compiling rustls-webpki v0.103.17
+   Compiling rusqlite v0.38.0
+   Compiling tokio-rustls v0.26.6
+   Compiling axum-server v0.8.0
+   Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
+    Finished `release` profile [optimized] target(s) in 20.35s
+Install staged. The service is not enabled automatically.
+Install staged. The service is not enabled automatically.
+Upgrade staged. Restart only after healthz and configuration checks pass.
+rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.AbDRYA/root/usr/lib/ohmykvm/releases/test-first
+Package files removed. State and logs are retained for review.
+staged deployment test passed
+== Simulator soak (10 seconds) ==
+soak sample utc=2026-12-19T13:21:10Z elapsed_seconds=0 cpu_percent=22.3 rss_kib=15600 frame=0 viewers=1 rotations=0
+soak sample utc=2026-12-19T13:21:20Z elapsed_seconds=10 cpu_percent=57.6 rss_kib=15952 frame=87 viewers=1 rotations=0
+simulator soak passed seconds=10 samples=10 last_frame=87 rotations=0
+quality gate completed

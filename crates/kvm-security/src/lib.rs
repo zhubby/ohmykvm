@@ -277,15 +277,36 @@ impl SessionStore {
         token: &str,
         now: u64,
     ) -> Result<StoredSession, SessionStoreError> {
-        let claims = signer.verify_at(token, now)?;
-        let Some(session) = self.sessions.get(&claims.session_id) else {
-            return Err(SessionStoreError::NotFound);
-        };
-        if session.claims != claims {
-            return Err(SessionStoreError::NotFound);
-        }
+        let session = self.validate_for_logout_at(signer, token, now)?;
         if session.revoked_at.is_some() {
             return Err(SessionStoreError::Revoked);
+        }
+        Ok(session)
+    }
+
+    /// Validate identity for idempotent logout, allowing a previously revoked
+    /// record to finish a failed durable revocation. Never use for authorization.
+    pub fn validate_for_logout(
+        &self,
+        signer: &SessionSigner,
+        token: &str,
+    ) -> Result<StoredSession, SessionStoreError> {
+        self.validate_for_logout_at(signer, token, unix_now()?)
+    }
+
+    fn validate_for_logout_at(
+        &self,
+        signer: &SessionSigner,
+        token: &str,
+        now: u64,
+    ) -> Result<StoredSession, SessionStoreError> {
+        let claims = signer.verify_at(token, now)?;
+        let session = self
+            .sessions
+            .get(&claims.session_id)
+            .ok_or(SessionStoreError::NotFound)?;
+        if session.claims != claims {
+            return Err(SessionStoreError::NotFound);
         }
         Ok(session.clone())
     }

@@ -1,0 +1,113 @@
+name: Software quality
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_eight_hour_soak:
+        description: Run the eight-hour simulator soak on a self-hosted Linux runner
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Software gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      PLAYWRIGHT_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Install Chromium on Linux
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Install Chromium on macOS
+        if: runner.os == 'macOS'
+        working-directory: web
+        run: npx playwright install chromium
+      - name: Run software gate
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          packaging/scripts/quality-gate.sh --soak-seconds 10 2>&1 | tee artifacts/quality-gate.log
+      - name: Preserve verification output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: software-gate-${{ matrix.os }}
+          path: |
+            artifacts/
+            web/test-results/
+            web/playwright-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+  eight-hour-soak:
+    name: Eight-hour simulator soak (self-hosted Linux)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_eight_hour_soak
+    # GitHub-hosted jobs stop after six hours. This opt-in job needs an existing
+    # self-hosted Linux runner and never runs for pull requests or normal pushes.
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 540
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      OHMYKVM_SOAK_ROTATE_SECONDS: '3600'
+      OHMYKVM_SOAK_SAMPLE_SECONDS: '60'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Check simulator test prerequisites
+        run: |
+          command -v python3
+          command -v curl
+          command -v ps
+          command -v awk
+      - name: Run eight-hour simulator soak
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            rustc --version
+            uname -a
+            packaging/scripts/soak-simulator.sh --seconds 28800
+          } 2>&1 | tee artifacts/eight-hour-soak.log
+      - name: Preserve endurance output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-eight-hour-soak-${{ github.run_id }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 30

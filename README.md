@@ -34,7 +34,7 @@ OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY=change-this-development-key cargo run --l
 更换监听端口。按 Ctrl+C 停止服务。
 
 模拟器仅接受回环地址。本机模拟器需要显式设置 `OHMYKVM_DEV_MODE=1` 和至少 16 字节的 `OHMYKVM_SESSION_KEY`，只提供开发会话。退出后点击
-**进入模拟器**可创建新会话。尚未实现正式用户认证、角色和 TLS，请勿将服务转发到外网。
+**进入模拟器**可创建新会话。未启用开发模式时，使用 SQLite 保存管理员、会话和审计，通过首次初始化页面设置密码。非回环监听要求启用 TLS，部署方式见[部署与运维](docs/DEPLOYMENT.md)。
 
 ## 试用控制台
 
@@ -51,7 +51,7 @@ OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY=change-this-development-key cargo run --l
 ## 回归测试
 
 完成依赖安装和前端构建后，在仓库根目录执行。浏览器测试会自行启动和停止监听
-`127.0.0.1:18787` 的独立模拟器。
+`127.0.0.1:18787` 的独立模拟器，以及 `127.0.0.1:18788` 的临时 SQLite 认证服务。
 
 ```sh
 cargo fmt --all --check
@@ -62,6 +62,8 @@ PLAYWRIGHT_CHANNEL=chrome npm --prefix web test
 
 最后一条使用已安装的 Google Chrome。也可在 `web` 目录运行
 `npx playwright install chromium --only-shell`，然后运行 `npm test`。
+
+完整门禁可运行 `packaging/scripts/quality-gate.sh --soak-seconds 30`，包括真实 HTTPS 和临时目录部署演练。8 小时模拟耐久需单独运行并保留输出。
 
 ## 部署骨架（尚未进行实机验证）
 

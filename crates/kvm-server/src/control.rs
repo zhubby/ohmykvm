@@ -8,6 +8,7 @@ use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
 pub const LEASE_TTL: Duration = Duration::from_millis(2500);
+#[cfg(test)]
 const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
 
 #[derive(Default)]
@@ -49,14 +50,19 @@ struct Input<'a> {
 }
 
 impl Control {
+    #[cfg(test)]
     pub fn ensure_session(&mut self, id: Uuid) -> Uuid {
+        self.ensure_session_until(id, SESSION_TTL)
+    }
+
+    pub fn ensure_session_until(&mut self, id: Uuid, ttl: Duration) -> Uuid {
         if self.session(id).is_some() {
             return id;
         }
         self.sessions.insert(
             id,
             Session {
-                expires: Instant::now() + SESSION_TTL,
+                expires: Instant::now() + ttl,
                 end: watch::channel(()).0,
             },
         );

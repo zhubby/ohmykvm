@@ -1,0 +1,10 @@
+[package]
+name = "kvm-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+kvm-protocol = { path = "../kvm-protocol" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
