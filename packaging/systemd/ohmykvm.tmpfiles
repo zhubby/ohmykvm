@@ -1,0 +1,4 @@
+d /etc/ohmykvm 0750 root ohmykvm -
+d /var/lib/ohmykvm 0750 ohmykvm ohmykvm -
+d /var/log/ohmykvm 0750 ohmykvm ohmykvm -
+d /run/ohmykvm 0750 ohmykvm ohmykvm -

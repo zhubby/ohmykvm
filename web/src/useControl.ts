@@ -9,10 +9,15 @@ type Status = {
 type Connection = { id: string; socket: WebSocket }
 type Lease = { id: string; seq: number; socket: WebSocket }
 
+function csrfToken() {
+  return document.cookie.split('; ').find(value => value.startsWith('ohmykvm_csrf='))?.slice('ohmykvm_csrf='.length)
+}
+
 function leaseRequest(method: 'POST' | 'DELETE', body: Record<string, string>) {
+  const csrf = csrfToken()
   return fetch('/api/v1/control/lease', {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
     body: JSON.stringify(body),
     keepalive: method === 'DELETE',
     signal: AbortSignal.timeout(3000),

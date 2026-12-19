@@ -49,6 +49,21 @@ struct Input<'a> {
 }
 
 impl Control {
+    pub fn ensure_session(&mut self, id: Uuid) -> Uuid {
+        if self.session(id).is_some() {
+            return id;
+        }
+        self.sessions.insert(
+            id,
+            Session {
+                expires: Instant::now() + SESSION_TTL,
+                end: watch::channel(()).0,
+            },
+        );
+        id
+    }
+
+    #[cfg(test)]
     pub fn login(&mut self, existing: Option<Uuid>) -> Uuid {
         if let Some(id) = existing
             && self.session(id).is_some()

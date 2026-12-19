@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kvm-server"]
+members = ["crates/kvm-server", "crates/kvm-security", "crates/kvm-protocol"]
 resolver = "3"
 
 [profile.dev.package.jpeg-encoder]

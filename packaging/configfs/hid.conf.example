@@ -1,0 +1,16 @@
+# Deliberately explicit. This file is consumed by the root-only setup helper.
+# It never accepts arbitrary GPIO or host paths.
+[gadget]
+name = ohmykvm
+vendor_id = 0x1d6b
+product_id = 0x0104
+manufacturer = ohmykvm
+product = ohmykvm keyboard and mouse
+serial = replace-before-install
+udc = auto
+
+[keyboard]
+report_length = 8
+
+[mouse]
+report_length = 4

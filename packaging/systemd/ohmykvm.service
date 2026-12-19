@@ -1,0 +1,23 @@
+[Unit]
+Description=ohmykvm remote KVM control plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ohmykvm
+Group=ohmykvm
+SupplementaryGroups=video,input
+EnvironmentFile=-/etc/ohmykvm/ohmykvm.env
+ExecStart=/usr/lib/ohmykvm/current/kvm-server
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ohmykvm /var/log/ohmykvm /run/ohmykvm
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

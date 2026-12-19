@@ -1,0 +1,16 @@
+[Unit]
+Description=ohmykvm USB HID gadget setup
+Before=ohmykvm.service
+After=sys-kernel-config.mount
+ConditionPathExists=/sys/kernel/config/usb_gadget
+ConditionDirectoryNotEmpty=/sys/class/udc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+ExecStart=/usr/lib/ohmykvm/configfs-hid setup
+ExecStop=/usr/lib/ohmykvm/configfs-hid teardown
+
+[Install]
+WantedBy=multi-user.target

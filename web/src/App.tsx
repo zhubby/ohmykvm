@@ -8,6 +8,10 @@ import { useControl } from './useControl'
 
 const signedOut = 'ohmykvm.sim.signedOut'
 
+function csrfToken() {
+  return document.cookie.split('; ').find(value => value.startsWith('ohmykvm_csrf='))?.slice('ohmykvm_csrf='.length)
+}
+
 function Brand() {
   return <div className="brand"><Cast size={23} strokeWidth={2.5} />ohmykvm</div>
 }
@@ -29,7 +33,7 @@ export default function App() {
       if (stopped) return
       try {
         const response = await fetch('/api/v1/auth/' + (login ? 'login' : 'logout'), {
-          method: 'POST', signal: AbortSignal.timeout(5000),
+          method: 'POST', headers: { 'Content-Type': 'application/json', ...(login ? {} : { 'X-CSRF-Token': csrfToken() ?? '' }) }, body: '{}', signal: AbortSignal.timeout(5000),
         })
         if (stopped) return
         if (!response.ok && (login || response.status !== 401)) throw new Error()

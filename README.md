@@ -26,14 +26,14 @@
 ```sh
 npm --prefix web ci
 npm --prefix web run build
-cargo run --locked -p kvm-server
+OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY=change-this-development-key cargo run --locked -p kvm-server
 ```
 
 打开 <http://127.0.0.1:8787/>。Rust 服务同时提供构建后的 React 页面、API、WebSocket
 和 MJPEG 视频。修改前端后需重新构建并刷新页面。可通过 `OHMYKVM_LISTEN=127.0.0.1:8888`
 更换监听端口。按 Ctrl+C 停止服务。
 
-模拟器仅接受回环地址。首次打开时自动创建免密测试会话，有效期 8 小时。退出后点击
+模拟器仅接受回环地址。本机模拟器需要显式设置 `OHMYKVM_DEV_MODE=1` 和至少 16 字节的 `OHMYKVM_SESSION_KEY`，只提供开发会话。退出后点击
 **进入模拟器**可创建新会话。尚未实现正式用户认证、角色和 TLS，请勿将服务转发到外网。
 
 ## 试用控制台
@@ -62,3 +62,13 @@ PLAYWRIGHT_CHANNEL=chrome npm --prefix web test
 
 最后一条使用已安装的 Google Chrome。也可在 `web` 目录运行
 `npx playwright install chromium --only-shell`，然后运行 `npm test`。
+
+## 部署骨架（尚未进行实机验证）
+
+`packaging/` 提供 systemd 单元、ConfigFS HID 模板和安装/升级/回滚脚本。它们面向阶段 0–7 的本机模拟与 CI 演练，尚未在 Radxa、真实 UDC、`/dev/hidg*` 或 UHC07 上验证。详见 [部署与运维](docs/DEPLOYMENT.md)。
+
+```sh
+DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=dev packaging/scripts/install.sh
+DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=next packaging/scripts/upgrade.sh
+# 真实 ConfigFS setup 只在阶段 8、确认 UDC 与 VBUS 隔离后执行
+```

@@ -1,12 +1,15 @@
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header, uri::Authority};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use control::{Control, LEASE_TTL};
+use kvm_security::{
+    Role, SESSION_COOKIE_NAME, SessionSigner, SessionStore, SessionStoreError, validate_csrf,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -27,6 +30,13 @@ mod video;
 struct AppState {
     video: watch::Sender<video::Frame>,
     control: Arc<Mutex<Control>>,
+    auth: Arc<Mutex<AuthState>>,
+}
+
+struct AuthState {
+    signer: SessionSigner,
+    sessions: SessionStore,
+    dev_mode: bool,
 }
 
 #[derive(Clone)]
@@ -53,10 +63,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !address.ip().is_loopback() {
         return Err("the passwordless simulator only supports loopback addresses".into());
     }
+    let dev_mode = std::env::var("OHMYKVM_DEV_MODE").as_deref() == Ok("1");
+    let session_key =
+        std::env::var("OHMYKVM_SESSION_KEY").map_err(|_| "OHMYKVM_SESSION_KEY is required")?;
+    let signer = SessionSigner::new(session_key.as_bytes(), Duration::from_secs(8 * 3600))?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let state = AppState {
         video: video::start(),
         control: Arc::new(Mutex::new(Control::default())),
+        auth: Arc::new(Mutex::new(AuthState {
+            signer,
+            sessions: SessionStore::default(),
+            dev_mode,
+        })),
     };
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
     if !dist.join("index.html").is_file() {
@@ -142,19 +161,44 @@ async fn local_only(request: Request, next: Next) -> Response {
     response
 }
 
-fn cookie(headers: &HeaderMap) -> Option<Uuid> {
+fn cookie(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::COOKIE)?
         .to_str()
         .ok()?
         .split(';')
-        .find_map(|c| c.trim().strip_prefix("ohmykvm_sim=")?.parse().ok())
+        .find_map(|c| {
+            c.trim()
+                .strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
+                .map(str::to_owned)
+        })
 }
 
-async fn login(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let id = state.control.lock().await.login(cookie(&headers));
-    let value = format!("ohmykvm_sim={id}; Path=/; HttpOnly; SameSite=Strict");
-    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, value)])
+async fn login(State(state): State<AppState>, _headers: HeaderMap) -> Response {
+    let mut auth = state.auth.lock().await;
+    if !auth.dev_mode {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "initialization_required");
+    }
+    let signer = auth.signer.clone();
+    let Ok((token, claims)) = auth.sessions.issue(&signer, Role::Operator) else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "session_issue_failed");
+    };
+    state.control.lock().await.ensure_session(claims.session_id);
+    let cookie = auth.signer.cookie_header_secure(&token, false);
+    let csrf = format!(
+        "ohmykvm_csrf={}; Path=/; SameSite=Strict",
+        claims.csrf_token
+    );
+    let mut headers = HeaderMap::new();
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).expect("signed cookie is a valid header value"),
+    );
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&csrf).expect("CSRF cookie is a valid header value"),
+    );
+    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 async fn require_session(
@@ -163,13 +207,41 @@ async fn require_session(
     next: Next,
 ) -> Response {
     let unauthorized = || error(StatusCode::UNAUTHORIZED, "session_required");
-    let Some(id) = cookie(request.headers()) else {
+    let Some(token) = cookie(request.headers()) else {
         return unauthorized();
     };
-    let Some(ended) = state.control.lock().await.session(id) else {
+    let auth = state.auth.lock().await;
+    let stored = match auth.sessions.validate(&auth.signer, &token) {
+        Ok(session) => session,
+        Err(
+            SessionStoreError::NotFound
+            | SessionStoreError::Revoked
+            | SessionStoreError::Security(_),
+        ) => return unauthorized(),
+        Err(SessionStoreError::Snapshot(_)) => {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "session_store_error");
+        }
+    };
+    let session_id = stored.claims.session_id;
+    if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
+        let supplied = request
+            .headers()
+            .get("x-csrf-token")
+            .and_then(|value| value.to_str().ok());
+        if validate_csrf(&stored.claims.csrf_token, supplied).is_err() {
+            return error(StatusCode::FORBIDDEN, "csrf_invalid");
+        }
+    }
+    // Do not hold the auth mutex while running the downstream handler. Logout
+    // needs to acquire it again to revoke this session.
+    drop(auth);
+    let Some(ended) = state.control.lock().await.session(session_id) else {
         return unauthorized();
     };
-    request.extensions_mut().insert(Session { id, ended });
+    request.extensions_mut().insert(Session {
+        id: session_id,
+        ended,
+    });
     next.run(request).await
 }
 
@@ -177,14 +249,26 @@ async fn logout(
     State(state): State<AppState>,
     Extension(session): Extension<Session>,
 ) -> impl IntoResponse {
+    let mut auth = state.auth.lock().await;
+    auth.sessions.revoke(session.id, now_seconds());
     state.control.lock().await.logout(session.id);
-    (
-        StatusCode::NO_CONTENT,
-        [(
-            header::SET_COOKIE,
-            "ohmykvm_sim=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
-        )],
-    )
+    let mut headers = HeaderMap::new();
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static(auth.signer.clear_cookie_header()),
+    );
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static("ohmykvm_csrf=; Path=/; SameSite=Strict; Max-Age=0"),
+    );
+    (StatusCode::NO_CONTENT, headers)
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 async fn status(State(state): State<AppState>) -> impl IntoResponse {

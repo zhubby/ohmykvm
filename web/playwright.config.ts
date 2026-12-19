@@ -11,7 +11,7 @@ export default defineConfig({
   webServer: {
     command: 'cargo run --locked -p kvm-server',
     cwd: '..',
-    env: { OHMYKVM_LISTEN: address },
+    env: { OHMYKVM_LISTEN: address, OHMYKVM_DEV_MODE: '1', OHMYKVM_SESSION_KEY: 'playwright-development-key-0123456789' },
     url: `${baseURL}/healthz`,
     timeout: 120_000,
   },
