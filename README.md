@@ -1,0 +1,56 @@
+# ohmykvm
+
+基于 Radxa ZERO 3E、RA023 PoE HAT 和海备思 UHC07 的单机远程 KVM。参考 PiKVM 的视频与键鼠分层，
+用 Rust 实现后端，用 React 和 TypeScript 实现浏览器控制台。ZERO 3W 仅保留为无线备选。
+
+- [项目设计](docs/PROJECT_PLAN.md)涵盖接线、服务架构、协议、安全与开发阶段。
+- [实机验收清单](docs/HARDWARE_BRINGUP.md)涵盖供电、视频采集、键鼠和并发测试。
+
+**接线前注意**　ZERO 3E 的 PoE HAT 负责板卡供电，USB-C 1 同时承担 USB 2.0 OTG。
+先只接 PoE 和 UHC07，验证 VBUS 隔断后再接目标机 USB。普通并联 Y 线可能造成 5 V 回灌。
+
+当前应用已包含本机模拟器，尚无可直接刷写到 Radxa 的硬件代理。UHC07 的 Linux 采集模式、键鼠枚举与延迟均待实测。
+
+## 本机运行
+
+准备稳定版 Rust、Node.js 22.12 以上版本和 npm。在仓库根目录执行以下命令。
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cargo run --locked -p kvm-server
+```
+
+打开 <http://127.0.0.1:8787/>。Rust 服务同时提供构建后的 React 页面、API、WebSocket
+和 MJPEG 视频。修改前端后需重新构建并刷新页面。可通过 `OHMYKVM_LISTEN=127.0.0.1:8888`
+更换监听端口。按 Ctrl+C 停止服务。
+
+模拟器仅接受回环地址。首次打开时自动创建免密测试会话，有效期 8 小时。退出后点击
+**进入模拟器**可创建新会话。尚未实现正式用户认证、角色和 TLS，请勿将服务转发到外网。
+
+## 试用控制台
+
+1. 确认能看到 1280 × 720 的测试图和递增的帧号。模拟源设定为每秒 10 帧，无人观看时暂停编码。
+2. 点击**取得控制权**，再点击画面。按住按键或鼠标按钮，在模拟器状态中查看按下数量和 HID 报告总数。
+   键鼠报告只写入内存，画面不会随输入变化。心跳往返时间只反映控制通道的延迟。
+3. 用隐私窗口打开同一地址。两个会话可以同时观看，同一时间只有一个连接能控制。
+   切换窗口、隐藏页面、退出指针锁或归还控制权都会释放键鼠。按 Esc 可退出指针锁。
+4. 点击**退出会话**，同一会话的控制连接和视频流会关闭。重新进入时默认只读。
+
+控制端每秒发送一次心跳。服务端按单调时钟独立检查，距上次有效心跳满 2.5 秒即开始释放。
+重复序号和普通输入都不能延长租约。服务端会先清空旧键鼠状态，再允许下一位控制者接管。
+
+## 回归测试
+
+完成依赖安装和前端构建后，在仓库根目录执行。浏览器测试会自行启动和停止监听
+`127.0.0.1:18787` 的独立模拟器。
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+PLAYWRIGHT_CHANNEL=chrome npm --prefix web test
+```
+
+最后一条使用已安装的 Google Chrome。也可在 `web` 目录运行
+`npx playwright install chromium --only-shell`，然后运行 `npm test`。

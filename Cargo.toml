@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/kvm-server"]
+resolver = "3"
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3

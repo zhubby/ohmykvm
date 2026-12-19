@@ -1,0 +1,18 @@
+import { defineConfig } from '@playwright/test'
+
+const address = '127.0.0.1:18787'
+const baseURL = `http://${address}`
+
+export default defineConfig({
+  testDir: './tests',
+  // All sessions share one simulated keyboard and mouse.
+  workers: 1,
+  use: { baseURL, channel: process.env.PLAYWRIGHT_CHANNEL },
+  webServer: {
+    command: 'cargo run --locked -p kvm-server',
+    cwd: '..',
+    env: { OHMYKVM_LISTEN: address },
+    url: `${baseURL}/healthz`,
+    timeout: 120_000,
+  },
+})
