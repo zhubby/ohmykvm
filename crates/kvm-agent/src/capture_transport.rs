@@ -1191,7 +1191,13 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let mut sink = Vec::new();
-        stream.read_to_end(&mut sink).unwrap();
+        // Linux may reset a socket closed with unread peer input. Both EOF
+        // and ECONNRESET prove disconnection. A timeout still fails the test.
+        match stream.read_to_end(&mut sink) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(error) => panic!("unexpected disconnect result: {error}"),
+        }
         let before = source.polls.load(Ordering::Relaxed);
         wait_until(|| source.polls.load(Ordering::Relaxed) > before + 2);
         let mut client = CaptureClient::connect(&directory.socket()).unwrap();
