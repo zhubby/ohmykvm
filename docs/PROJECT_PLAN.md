@@ -382,7 +382,7 @@ ohmykvm/
 - 运行模拟视频 8 小时耐久测试，记录 CPU、内存、帧率、慢客户端、断线恢复和租约释放。
 - 生成发布清单，确认许可证、默认配置、日志脱敏、升级回滚和未实现能力均已标明。
 - 已加入 `packaging/scripts/quality-gate.sh`，统一执行 Rust、前端、Playwright 和部署脚本检查。`packaging/scripts/soak-simulator.sh` 维持 MJPEG 连接并检查视频序号推进，可通过 `--seconds` 指定运行时长。
-- 当前已通过 Rust 格式、严格 Clippy、workspace 测试、前端 TypeScript/生产构建、Playwright 双会话回归、部署脚本语法和临时目录部署演练。历史扩展门禁为 103 项 Rust、12 项 Playwright，本轮已扩展至 172 项 Rust、13 项 Playwright，最终完整输出保存在设备代理门禁记录。八小时模拟耐久以 `3338dd7` 为旧基准运行中，每小时轮换会话并记录 CPU/RSS/帧号、慢查看者清理和输入释放。新代码将独立执行，结束前不作通过结论。
+- 当前已通过 Rust 格式、严格 Clippy、workspace 测试、前端 TypeScript/生产构建、Playwright 双会话回归、部署脚本语法和临时目录部署演练。历史扩展门禁为 103 项 Rust、12 项 Playwright，本轮已扩展至 173 项 Rust、13 项 Playwright，最终完整输出保存在设备代理门禁记录。八小时模拟耐久以 `3338dd7` 为旧基准运行中，每小时轮换会话并记录 CPU/RSS/帧号、慢查看者清理和输入释放。新代码将独立执行，结束前不作通过结论。
 - 候选版本清单见 [阶段 7 软件候选版本清单](RELEASE_CANDIDATE.md)。Apache-2.0 已由维护者确定，发布包内容复核和完整耐久证据仍是候选版本前的待办。
 
 完成条件是软件测试全绿，模拟耐久测试达到目标，发布包在没有真实硬件时可以交付给测试人员。

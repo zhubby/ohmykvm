@@ -41,6 +41,14 @@ class PackageTests(unittest.TestCase):
             path = self.repo / "packaging" / name
             path.mkdir()
             (path / "example").write_text(name)
+        for name in PACKAGE.REQUIRED_FILES:
+            if name.startswith("packaging/"):
+                path = self.repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    path.write_text(name)
+                if path.suffix in (".sh", ".py"):
+                    path.chmod(0o755)
         for name in ("kvm-server", "hid-agent", "capture-agent"):
             path = self.release / name
             path.write_bytes(b"fixture binary " + name.encode())
@@ -147,6 +155,36 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build()
         self.assertFalse((self.root / "output.tar.gz").exists())
+
+    def test_writer_rejects_missing_installation_and_recovery_files(self):
+        for name in sorted(PACKAGE.REQUIRED_FILES):
+            if not name.startswith("packaging/"):
+                continue
+            with self.subTest(name=name):
+                path = self.repo / name
+                data = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaises((ValueError, OSError)):
+                        self.build()
+                    self.assertFalse((self.root / "output.tar.gz").exists())
+                finally:
+                    path.write_bytes(data)
+
+    def test_verifier_rejects_missing_required_file_even_with_updated_manifest(self):
+        source, _ = self.build()
+        for missing in ("packaging/scripts/install.sh", "packaging/scripts/backup-state.py", "packaging/systemd/ohmykvm.service"):
+            def modify(member, data):
+                if member.name == "ohmykvm-test-aarch64-linux/" + missing:
+                    return None, data
+                if member.name.endswith("/MANIFEST.json"):
+                    manifest = json.loads(data)
+                    del manifest["files"][missing]
+                    data = json.dumps(manifest).encode()
+                return member, data
+            with self.subTest(missing=missing):
+                with self.assertRaises(ValueError):
+                    VERIFY.verify(self.rewrite_archive(source, modify))
 
     def test_explicit_input_root_symlinks_are_rejected(self):
         for root in (self.repo, self.release, self.web, self.notices):

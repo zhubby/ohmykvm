@@ -3,9 +3,12 @@
 import argparse
 import hashlib
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import tarfile
+import runpy
+
+REQUIRED_FILES = runpy.run_path(str(Path(__file__).with_name("release_requirements.py")))["REQUIRED_FILES"]
 
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
@@ -55,10 +58,7 @@ def verify(path):
         if prefix != "ohmykvm-" + str(manifest.get("version")) + "-" + str(manifest.get("target")):
             raise ValueError("manifest identity does not match archive")
         records = manifest["files"]
-        required = {"bin/kvm-server", "bin/hid-agent", "bin/capture-agent", "web/index.html",
-                    "LICENSE", "NOTICE", "Cargo.lock", "web-package-lock.json",
-                    "third-party-notices/README.txt", "third-party-notices/inventory.json"}
-        if not required <= records.keys():
+        if not REQUIRED_FILES <= records.keys():
             raise ValueError("release is missing required software or legal files")
         if set(entries) != {prefix + "/" + name for name in records} | {manifest_name}:
             raise ValueError("manifest file list does not match archive")

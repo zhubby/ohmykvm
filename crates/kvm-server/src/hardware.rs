@@ -62,9 +62,13 @@ pub fn start(path: PathBuf, mode: VideoMode) -> (watch::Sender<Frame>, Arc<Mutex
             let mut client = None;
             let mut sequence = 0u64;
             let mut last_frame = None::<Instant>;
+            let mut connected_at = Instant::now();
             while frames.sender_count() > 1 || frames.receiver_count() > 0 {
                 if client.is_none() {
                     client = CaptureClient::connect(&path).ok();
+                    if client.is_some() {
+                        connected_at = Instant::now();
+                    }
                 }
                 if let Some(connection) = client.as_mut() {
                     match connection.read_frame() {
@@ -83,35 +87,35 @@ pub fn start(path: PathBuf, mode: VideoMode) -> (watch::Sender<Frame>, Arc<Mutex
                                 thread::sleep(Duration::from_millis(250));
                                 continue;
                             }
+                            let now = Instant::now();
                             let available = header.capability.state == DeviceState::Available;
+                            let capability = effective_capability(
+                                header.capability,
+                                !jpeg.is_empty(),
+                                last_frame,
+                                connected_at,
+                                now,
+                            );
+                            let usable = capability.state == DeviceState::Available;
                             {
                                 let mut state =
                                     shared.lock().expect("capture state mutex poisoned");
-                                state.update_capability(header.capability);
+                                state.update_capability(capability);
                                 state.metrics = header.metrics;
                                 state.mode = header.mode;
                             }
-                            if !jpeg.is_empty() && available {
+                            if !jpeg.is_empty() && usable {
                                 // Server sequence stays monotonic across agent reconnects.
-                                last_frame = Some(Instant::now());
+                                last_frame = Some(now);
                                 sequence = sequence.saturating_add(1);
                                 frames.send_replace(Frame {
                                     jpeg: Bytes::from(jpeg),
                                     seq: sequence,
                                 });
-                            } else if !available {
-                                last_frame = None;
-                                clear(&frames, sequence);
-                            } else if last_frame
-                                .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
-                            {
-                                shared
-                                    .lock()
-                                    .expect("capture state mutex poisoned")
-                                    .update_capability(Capability::unavailable(
-                                        DeviceState::Degraded,
-                                        "frame_timeout",
-                                    ));
+                            } else if !usable {
+                                if !available {
+                                    last_frame = None;
+                                }
                                 clear(&frames, sequence);
                             }
                             continue;
@@ -136,6 +140,25 @@ pub fn start(path: PathBuf, mode: VideoMode) -> (watch::Sender<Frame>, Arc<Mutex
         .expect("capture bridge thread must start");
     (sender, state)
 }
+fn effective_capability(
+    advertised: Capability<VideoCapability>,
+    has_frame: bool,
+    last_frame: Option<Instant>,
+    connected_at: Instant,
+    now: Instant,
+) -> Capability<VideoCapability> {
+    if advertised.state != DeviceState::Available || has_frame {
+        return advertised;
+    }
+    if now.saturating_duration_since(last_frame.unwrap_or(connected_at)) >= Duration::from_secs(2) {
+        Capability::unavailable(DeviceState::Degraded, "frame_timeout")
+    } else if last_frame.is_none() {
+        Capability::unavailable(DeviceState::Unknown, "awaiting_first_frame")
+    } else {
+        advertised
+    }
+}
+
 fn clear(frames: &watch::Sender<Frame>, sequence: u64) {
     if !frames.borrow().jpeg.is_empty() {
         frames.send_replace(Frame {
@@ -158,6 +181,86 @@ mod tests {
         os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicBool, Ordering},
     };
+    #[test]
+    fn empty_status_packets_wait_for_first_frame_and_preserve_failure_age() {
+        let mode = VideoMode {
+            pixel_format: "MJPG".into(),
+            width: 2,
+            height: 2,
+            fps: 10,
+        };
+        let advertised = || {
+            Capability::available(VideoCapability {
+                transport: "fixture".into(),
+                modes: vec![mode.clone()],
+            })
+        };
+        let start = Instant::now();
+        let mut state = CaptureState::offline(mode.clone());
+        for millis in [0, 250, 1000, 1999] {
+            let capability = effective_capability(
+                advertised(),
+                false,
+                None,
+                start,
+                start + Duration::from_millis(millis),
+            );
+            assert_eq!(capability.reason.as_deref(), Some("awaiting_first_frame"));
+            state.update_capability(capability);
+        }
+        state.update_capability(effective_capability(
+            advertised(),
+            false,
+            None,
+            start,
+            start + Duration::from_secs(2),
+        ));
+        assert_eq!(state.capability.reason.as_deref(), Some("frame_timeout"));
+        let failure = state.last_failure.clone().unwrap();
+        for seconds in 3..8 {
+            state.update_capability(effective_capability(
+                advertised(),
+                false,
+                None,
+                start,
+                start + Duration::from_secs(seconds),
+            ));
+            assert_eq!(state.last_failure.as_ref().unwrap().1, failure.1);
+        }
+        state.update_capability(effective_capability(
+            advertised(),
+            true,
+            None,
+            start,
+            start + Duration::from_secs(8),
+        ));
+        assert_eq!(state.capability.state, DeviceState::Available);
+        assert_eq!(state.last_failure.unwrap().1, failure.1);
+        assert_eq!(
+            effective_capability(
+                advertised(),
+                false,
+                Some(start),
+                start,
+                start + Duration::from_secs(1)
+            )
+            .state,
+            DeviceState::Available
+        );
+        assert_eq!(
+            effective_capability(
+                advertised(),
+                false,
+                Some(start),
+                start,
+                start + Duration::from_secs(2)
+            )
+            .reason
+            .as_deref(),
+            Some("frame_timeout")
+        );
+    }
+
     struct Backend {
         offline: Arc<AtomicBool>,
         mode: VideoMode,

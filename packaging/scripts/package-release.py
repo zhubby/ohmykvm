@@ -13,6 +13,9 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import runpy
+
+REQUIRED_FILES = runpy.run_path(str(Path(__file__).with_name("release_requirements.py")))["REQUIRED_FILES"]
 
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
 
@@ -109,6 +112,8 @@ def build(repository, release, web, notices, output, version, target):
     add("packaging/ohmykvm.env.example", input_path(repository, "packaging/ohmykvm.env.example"))
     for name in ("DEPLOYMENT.md", "HARDWARE_BRINGUP.md", "PROJECT_PLAN.md", "PROTOCOL.md", "RELEASE_CANDIDATE.md", "THIRD_PARTY.md"):
         add("docs/" + name, input_path(repository, "docs/" + name))
+    if not REQUIRED_FILES <= files.keys():
+        raise ValueError("release is missing installation or recovery files")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repository))
     manifest = {

@@ -1,50 +1,49 @@
 == Rust format ==
 == Rust clippy ==
-    Checking kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
 == Rust tests ==
-   Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.76s
+   Compiling kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
      Running unittests src/lib.rs (target/debug/build/kvm-agent/c12dd61a1048c8cd/out/kvm_agent-c12dd61a1048c8cd)
 
 running 87 tests
-test capture::tests::capture_limits_and_unadvertised_modes_are_rejected ... ok
 test capture::tests::clock_reversal_between_partial_polls_disables_capture ... ok
-test capture::tests::truncated_oversized_invalid_and_mismatched_frames_disable_until_reconnect ... ok
-test capture::tests::concatenated_frames_are_delivered_once_and_finite_files_are_supported ... ok
+test capture::tests::capture_limits_and_unadvertised_modes_are_rejected ... ok
 test capture::tests::timeout_and_reconnect_discard_old_frame_and_keep_cumulative_metrics ... ok
 test capture::tests::partial_reads_preserve_segments_and_do_not_terminate_at_embedded_eoi ... ok
+test capture::tests::truncated_oversized_invalid_and_mismatched_frames_disable_until_reconnect ... ok
+test capture::tests::concatenated_frames_are_delivered_once_and_finite_files_are_supported ... ok
 test capture_transport::tests::client_connect_is_bounded_when_listener_backlog_is_full ... ok
 test capture_transport::tests::client_accepts_partial_reads_and_same_sequence_status ... ok
-test capture::tests::discovery_rejects_escaped_alias_directories_and_bounds_names ... ok
-test capture::tests::device_reenumeration_keeps_identity_and_removes_offline_nodes ... ok
 test capture_transport::tests::private_parent_and_socket_permissions_are_required ... ok
-test capture_transport::tests::failed_setup_and_shutdown_preserve_other_socket_paths ... ok
+test capture::tests::discovery_rejects_escaped_alias_directories_and_bounds_names ... ok
 test capture::tests::stable_discovery_ignores_escaped_nodes_and_handles_missing_metadata ... ok
+test capture::tests::device_reenumeration_keeps_identity_and_removes_offline_nodes ... ok
 test capture_transport::tests::malformed_jpegs_dimensions_and_trailing_frames_are_rejected ... ok
 test capture_transport::tests::truncated_packet_disables_client_until_new_connection ... ok
-test device::tests::attributes_are_bounded_and_non_regular_attributes_are_rejected ... ok
 test capture_transport::tests::repeated_and_reversed_sequences_are_rejected_without_replay ... ok
-test device::tests::class_directory_symlink_escapes_are_rejected ... ok
-test device::tests::configured_paths_reject_traversal_and_device_aliases ... ok
 test capture_transport::tests::malformed_headers_lengths_versions_and_modes_disable_client ... ok
-test device::tests::fifo_attributes_are_rejected_without_waiting_for_a_writer ... ok
+test device::tests::configured_paths_reject_traversal_and_device_aliases ... ok
+test device::tests::class_directory_symlink_escapes_are_rejected ... ok
+test device::tests::attributes_are_bounded_and_non_regular_attributes_are_rejected ... ok
 test device::tests::hid_requires_real_character_nodes_and_rejects_final_and_parent_symlinks ... ok
-test device::tests::missing_nodes_report_unknown_and_offline_without_sensor_values ... ok
-test device::tests::internal_sysfs_links_are_allowed_and_escaping_attribute_links_are_rejected ... ok
+test device::tests::fifo_attributes_are_rejected_without_waiting_for_a_writer ... ok
 test device::tests::intermediate_symlink_escape_is_rejected_even_when_target_reenters_root ... ok
+test capture_transport::tests::failed_setup_and_shutdown_preserve_other_socket_paths ... ok
+test device::tests::internal_sysfs_links_are_allowed_and_escaping_attribute_links_are_rejected ... ok
+test device::tests::missing_nodes_report_unknown_and_offline_without_sensor_values ... ok
 test device::tests::snapshots_have_versioned_round_trips_and_monotonic_optional_time ... ok
 test device::tests::networks_distinguish_kernel_unknown_down_and_invalid_states ... ok
 test device::tests::udc_configuration_and_disconnect_are_reported_from_kernel_state ... ok
+test device::tests::video_name_and_class_links_cannot_escape_sys_root ... ok
 test device::tests::thermal_boundaries_corruption_and_recovery_never_keep_stale_values ... ok
-test hid_backend::tests::failed_write_requires_explicit_recovery_and_never_replays_motion ... ok
 test hid_backend::tests::file_backend_clears_both_interfaces_before_first_input ... ok
+test hid_backend::tests::failed_write_requires_explicit_recovery_and_never_replays_motion ... ok
 test hid_backend::tests::independent_deadline_releases_input_without_more_messages ... ok
 test hid_backend::tests::release_attempts_mouse_even_when_keyboard_fails ... ok
 test hid_backend::tests::short_reports_fail_without_sending_a_second_fragment ... ok
 test hid_backend::tests::stale_release_replay_and_expired_heartbeat_cannot_affect_new_lease ... ok
 test hid_backend::tests::watchdog_retries_only_release_after_write_failure ... ok
-test device::tests::video_name_and_class_links_cannot_escape_sys_root ... ok
 test hid_client::tests::loose_permissions_and_relative_paths_are_rejected ... ok
 test device::tests::video_reenumeration_retains_stable_identity_and_discards_removed_nodes ... ok
 test hid_client::tests::malformed_and_oversized_handshakes_are_rejected ... ok
@@ -121,21 +120,21 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running unittests src/lib.rs (target/debug/build/kvm-security/784d2d78c79ed07a/out/kvm_security-784d2d78c79ed07a)
 
 running 9 tests
-test tests::origin_requires_exact_match_for_mutations_and_websockets ... ok
 test tests::roles_and_rate_limits_are_enforced ... ok
+test tests::origin_requires_exact_match_for_mutations_and_websockets ... ok
 test tests::audit_details_redact_secrets ... ok
 test tests::session_tokens_are_signed_and_expire ... ok
 test tests::snapshots_without_user_id_remain_readable_and_can_be_revoked ... ok
-test tests::account_attribution_revokes_only_selected_sessions_and_persists ... ok
 test tests::session_store_supports_roles_revocation_and_snapshots ... ok
+test tests::account_attribution_revokes_only_selected_sessions_and_persists ... ok
 test tests::encoded_argon2id_validation_rejects_other_algorithms_and_incomplete_records ... ok
 test tests::argon2_hash_verifies_and_uses_salt ... ok
 
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
 
      Running unittests src/main.rs (target/debug/build/kvm-server/381804663af1bd8d/out/kvm_server-381804663af1bd8d)
 
-running 74 tests
+running 75 tests
 test auth_tests::initialization_credentials_have_bounded_input ... ok
 test configuration::tests::default_round_trip_matches_the_active_simulator ... ok
 test configuration::tests::numeric_boundaries_are_validated_during_deserialization ... ok
@@ -149,14 +148,15 @@ test control::tests::logout_and_session_expiration_close_streams_and_clear_repor
 test control::tests::only_the_connected_owner_can_control_or_release ... ok
 test control::tests::valid_heartbeat_extends_deadline_but_replays_and_input_do_not ... ok
 test control::tests::watchdog_releases_silent_owner_and_keeps_idle_viewer ... ok
-test diagnostics::tests::health_is_public_and_does_not_wait_for_auth_control_or_device_locks ... ok
+test auth_tests::failed_logout_is_retryable_and_cannot_restore_access_after_audit_failure ... ok
 test diagnostics::tests::lifecycle_events_contain_only_fixed_metadata ... ok
 test diagnostics::tests::observed_rate_uses_sequence_progress_and_elapsed_monotonic_time ... ok
-test auth_tests::failed_logout_is_retryable_and_cannot_restore_access_after_audit_failure ... ok
+test diagnostics::tests::health_is_public_and_does_not_wait_for_auth_control_or_device_locks ... ok
 test diagnostics::tests::reversed_sequences_restart_the_rate_window_and_sampling_is_bounded ... ok
 test diagnostics::tests::rss_requires_one_valid_kernel_value_and_checked_units ... ok
 test diagnostics::tests::unobserved_and_offline_metrics_are_explicitly_unknown ... ok
 test control::tests::hardware::real_hid_transport_acknowledges_reports_and_failure_revokes_lease ... ok
+test hardware::tests::empty_status_packets_wait_for_first_frame_and_preserve_failure_age ... ok
 test hid::tests::drag_carries_buttons_but_never_replays_motion_or_wheel ... ok
 test hid::tests::malformed_events_leave_both_reports_unchanged ... ok
 test hid::tests::modifiers_and_duplicate_presses_do_not_consume_key_slots ... ok
@@ -172,10 +172,10 @@ test storage::tests::failed_audit_does_not_commit_session_changes ... ok
 test storage::tests::failed_configuration_audit_rolls_back_configuration_and_revision ... ok
 test storage::tests::failed_migration_rolls_back_schema_and_configuration ... ok
 test storage::tests::failed_retention_pruning_rolls_back_configuration_audit_and_sessions ... ok
-test control::tests::heartbeats_do_not_extend_input_idle_or_absolute_control_limit ... ok
+test http_tests::viewer_role_cannot_request_a_control_lease ... ok
 test storage::tests::fresh_configuration_and_saved_revision_survive_restart ... ok
 test storage::tests::inconsistent_or_future_stored_configuration_is_rejected ... ok
-test http_tests::viewer_role_cannot_request_a_control_lease ... ok
+test control::tests::heartbeats_do_not_extend_input_idle_or_absolute_control_limit ... ok
 test storage::tests::invalid_configuration_is_rejected_before_any_write ... ok
 test storage::tests::newer_database_schema_is_rejected ... ok
 test storage::tests::read_only_storage_rejects_changes_without_partial_state_and_recovers ... ok
@@ -183,18 +183,18 @@ test storage::tests::session_revocation_and_audit_persist_atomically ... ok
 test storage::tests::stale_writer_receives_typed_conflict_without_mutation ... ok
 test storage::tests::version_one_migration_preserves_credentials_sessions_and_audit ... ok
 test auth_tests::concurrent_initialization_creates_one_admin ... ok
-test storage::tests::first_admin_and_schema_persist_across_reopen ... ok
 test storage::tests::initialization_and_its_audit_roll_back_together ... ok
+test storage::tests::first_admin_and_schema_persist_across_reopen ... ok
 test storage::users::tests::audit_contains_only_fixed_metadata_without_passwords ... ok
 test storage::users::tests::final_admin_is_protected_but_another_admin_allows_change ... ok
 test storage::users::tests::failed_audit_rolls_back_create_update_delete_and_session_changes ... ok
 test storage::users::tests::password_change_and_deletion_require_session_revocation ... ok
 test storage::users::tests::session_persistence_failure_rolls_back_account_update_and_deletion ... ok
 test storage::users::tests::role_change_persists_revocation_and_legacy_revocation_across_restart ... ok
-test storage::users::tests::usernames_password_hashes_duplicates_and_safe_responses ... ok
+test storage::users::tests::account_limit_is_enforced_and_list_is_bounded ... ok
 test streaming::offline_tests::offline_frame_ends_existing_stream_without_sending_empty_jpeg ... ok
 test streaming::tests::revoked_session_cancels_delivery_even_when_body_is_unpolled ... ok
-test storage::users::tests::account_limit_is_enforced_and_list_is_bounded ... ok
+test storage::users::tests::usernames_password_hashes_duplicates_and_safe_responses ... ok
 test tls::tests::tls_requires_complete_configuration_and_an_exact_https_origin ... ok
 test streaming::tests::stalled_body_releases_slot_while_healthy_viewer_receives_latest_frame ... ok
 test transport::tests::blocked_socket_times_out_without_body_polling ... ok
@@ -202,16 +202,16 @@ test transport::tests::successful_progress_resets_deadline_and_idle_sockets_are_
 test storage::users::tests::simultaneous_deletions_cannot_remove_both_administrators ... ok
 test video::tests::first_frame_is_a_valid_jpeg_with_expected_dimensions ... ok
 test auth_tests::tls_origin_is_fixed_and_cookies_are_secure ... ok
-test auth_tests::initialization_password_auth_audit_restart_and_logout_are_persistent ... ok
 test hardware::tests::bridge_clears_stale_video_on_agent_failure_and_recovers_with_new_sequence ... ok
 test video::tests::simulator_pauses_without_subscribers ... ok
+test auth_tests::initialization_password_auth_audit_restart_and_logout_are_persistent ... ok
 test auth_tests::admin_configuration_users_revocation_and_restart_are_enforced ... ok
 test storage::users::tests::password_replacement_is_persisted_and_absent_hash_preserves_it ... ok
 test video::tests::last_viewer_leaving_during_encoding_does_not_stop_future_streams ... ok
 test auth_tests::read_only_storage_keeps_watchdog_independent_and_recovers_after_fault ... ok
 test auth_tests::sqlite_lock_wait_does_not_delay_the_control_watchdog ... ok
 
-test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.62s
+test result: ok. 75 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.73s
 
    Doc-tests kvm_agent
 
@@ -244,49 +244,49 @@ computing gzip size...
 dist/index.html                   0.46 kB │ gzip:  0.30 kB
 dist/assets/index-CNTW74PZ.css    7.02 kB │ gzip:  2.28 kB
 dist/assets/index-DvEGuwwk.js   253.28 kB │ gzip: 80.36 kB
-✓ built in 696ms
+✓ built in 709ms
 == Playwright ==
 
 > ohmykvm-web@0.1.0 test
 > playwright test
 
 [WebServer]    Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
-[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.35s
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.47s
 [WebServer]      Running `target/debug/kvm-server`
-[WebServer] {"event":"service_started","level":"info","unix_seconds":1797698157,"version":"0.1.0"}
-[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+[WebServer] {"event":"service_started","level":"info","unix_seconds":1797699205,"version":"0.1.0"}
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
 [WebServer]      Running `target/debug/kvm-server`
-[WebServer] {"event":"service_started","level":"info","unix_seconds":1797698159,"version":"0.1.0"}
+[WebServer] {"event":"service_started","level":"info","unix_seconds":1797699205,"version":"0.1.0"}
 
 Running 13 tests using 1 worker
 
-(node:81411) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(node:8517) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 (Use `node --trace-warnings ...` to show where the warning was created)
-  ✓   1 [simulator] › tests/console.spec.ts:25:1 › 两个独立会话交接控制权，失焦时释放按键和鼠标 (4.0s)
-  ✓   2 [simulator] › tests/console.spec.ts:60:1 › 退出会话终止已打开的视频流，重新进入时只读 (614ms)
+  ✓   1 [simulator] › tests/console.spec.ts:25:1 › 两个独立会话交接控制权，失焦时释放按键和鼠标 (4.2s)
+  ✓   2 [simulator] › tests/console.spec.ts:60:1 › 退出会话终止已打开的视频流，重新进入时只读 (701ms)
   ✓   3 [simulator] › tests/console.spec.ts:92:1 › 采集代理离线时隐藏旧画面，恢复后重新连接 (1.9s)
-(node:81536) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(node:8767) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 (Use `node --trace-warnings ...` to show where the warning was created)
-  ✓   4 [authentication] › tests/admin.spec.ts:50:1 › 管理员管理入口会归还控制权，窄屏设置保留固定视频模式 (417ms)
-  ✓   5 [authentication] › tests/admin.spec.ts:68:3 › operator 角色没有管理入口 (136ms)
-  ✓   6 [authentication] › tests/admin.spec.ts:68:3 › viewer 角色没有管理入口 (132ms)
-  ✓   7 [authentication] › tests/admin.spec.ts:68:3 › unknown 角色没有管理入口 (129ms)
-  ✓   8 [authentication] › tests/admin.spec.ts:76:1 › 角色读取被拒绝时不显示管理入口 (234ms)
-  ✓   9 [authentication] › tests/admin.spec.ts:88:1 › 配置范围验证、冲突载入与重试保存显示重启要求 (380ms)
-  ✓  10 [authentication] › tests/admin.spec.ts:125:1 › 创建用户、更新时省略空密码、删除确认及最后管理员冲突 (633ms)
-  ✓  11 [authentication] › tests/admin.spec.ts:177:1 › 管理请求失去授权后结束会话 (266ms)
-  ✓  12 [authentication] › tests/auth.spec.ts:3:1 › 首次初始化、密码登录、刷新恢复与退出后只读 (1.8s)
-  ✓  13 [authentication] › tests/auth.spec.ts:45:1 › 初始化冲突与登录限流给出可重试提示 (272ms)
-[WebServer] {"event":"shutdown_requested","level":"info","unix_seconds":1797698172,"version":"0.1.0"}
-[WebServer] {"event":"service_stopped","level":"info","unix_seconds":1797698172,"version":"0.1.0"}
+  ✓   4 [authentication] › tests/admin.spec.ts:50:1 › 管理员管理入口会归还控制权，窄屏设置保留固定视频模式 (423ms)
+  ✓   5 [authentication] › tests/admin.spec.ts:68:3 › operator 角色没有管理入口 (137ms)
+  ✓   6 [authentication] › tests/admin.spec.ts:68:3 › viewer 角色没有管理入口 (150ms)
+  ✓   7 [authentication] › tests/admin.spec.ts:68:3 › unknown 角色没有管理入口 (145ms)
+  ✓   8 [authentication] › tests/admin.spec.ts:76:1 › 角色读取被拒绝时不显示管理入口 (133ms)
+  ✓   9 [authentication] › tests/admin.spec.ts:88:1 › 配置范围验证、冲突载入与重试保存显示重启要求 (431ms)
+  ✓  10 [authentication] › tests/admin.spec.ts:125:1 › 创建用户、更新时省略空密码、删除确认及最后管理员冲突 (651ms)
+  ✓  11 [authentication] › tests/admin.spec.ts:177:1 › 管理请求失去授权后结束会话 (197ms)
+  ✓  12 [authentication] › tests/auth.spec.ts:3:1 › 首次初始化、密码登录、刷新恢复与退出后只读 (1.9s)
+  ✓  13 [authentication] › tests/auth.spec.ts:45:1 › 初始化冲突与登录限流给出可重试提示 (287ms)
+[WebServer] {"event":"shutdown_requested","level":"info","unix_seconds":1797699222,"version":"0.1.0"}
+[WebServer] {"event":"service_stopped","level":"info","unix_seconds":1797699222,"version":"0.1.0"}
 
-  13 passed (18.1s)
+  13 passed (20.0s)
 == TLS integration ==
 TLS integration passed with certificate verification, secure cookies and SIGTERM shutdown
 == Process crash and recovery ==
 Runtime recovery passed crash_neutral=true durable_session=true stale_lease_rejected=true hardware_unavailable_readonly=true logs_redacted=true
 == TCP streaming backpressure ==
-TCP streaming passed stalled_viewer_removed=true healthy_frames=70 last_frame=69 elapsed_seconds=7.43
+TCP streaming passed stalled_viewer_removed=true healthy_frames=60 last_frame=59 elapsed_seconds=6.33
 == Packaging shell syntax ==
 test_input_lengths_match_configured_reports (__main__.DescriptorTests) ... ok
 test_keyboard_led_output (__main__.DescriptorTests) ... ok
@@ -314,10 +314,12 @@ test_no_overwrite_and_no_partial_output (__main__.PackageTests) ... ok
 test_symlinks_special_files_and_unsafe_names_are_rejected (__main__.PackageTests) ... ok
 test_tampered_legal_content_is_rejected (__main__.PackageTests) ... ok
 test_verifier_rejects_duplicates_extra_files_and_invalid_manifest (__main__.PackageTests) ... ok
+test_verifier_rejects_missing_required_file_even_with_updated_manifest (__main__.PackageTests) ... ok
 test_verifier_rejects_tampered_or_missing_members (__main__.PackageTests) ... ok
+test_writer_rejects_missing_installation_and_recovery_files (__main__.PackageTests) ... ok
 
 ----------------------------------------------------------------------
-Ran 10 tests in 0.100s
+Ran 12 tests in 0.201s
 
 OK
 == SQLite and configuration backup regression ==
@@ -335,41 +337,41 @@ test_tampered_content_and_manifest_are_rejected_before_creation (__main__.Backup
 test_wal_backup_includes_committed_and_excludes_uncommitted_updates (__main__.BackupTests) ... ok
 
 ----------------------------------------------------------------------
-Ran 12 tests in 0.275s
+Ran 12 tests in 0.288s
 
 OK
-Wrote 171 packages and 321 legal files to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T/ohmykvm-quality.fDW7n1/notices
+Wrote 171 packages and 321 legal files to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T/ohmykvm-quality.aXOtut/notices
 == Packaging dry-run ==
 == Release build and staged deployment test ==
    Compiling kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
    Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
-    Finished `release` profile [optimized] target(s) in 6.60s
+    Finished `release` profile [optimized] target(s) in 6.55s
 Install staged. The service is not enabled automatically.
 Install staged. The service is not enabled automatically.
 Upgrade staged. Restart only after healthz and configuration checks pass.
-rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.gUFgqW/root/usr/lib/ohmykvm/releases/test-first
+rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.BQaMoz/root/usr/lib/ohmykvm/releases/test-first
 Package files removed. State and logs are retained for review.
 staged deployment test passed
 == Release archive ==
-Release archive written with 370 verified file digests
-Release archive written with 370 verified file digests
-Verified 370 release files at commit 3338dd7095b678984d87b04e8b713d1e7e8efe26
+Release archive written with 371 verified file digests
+Release archive written with 371 verified file digests
+Verified 371 release files at commit ce85c3d800d6f089457e2f3a10b5427b56f7f5cc
 WARNING source workspace contained uncommitted changes
 Hardware validation remains pending
 == Extracted archive deployment ==
 Install staged. The service is not enabled automatically.
 Install staged. The service is not enabled automatically.
 Upgrade staged. Restart only after healthz and configuration checks pass.
-rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.0VjhlJ/root/usr/lib/ohmykvm/releases/test-first
+rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.6uCidE/root/usr/lib/ohmykvm/releases/test-first
 Package files removed. State and logs are retained for review.
 staged deployment test passed
 == Simulator soak (35 seconds) ==
-soak binary sha256=1743a4f5ea27cf63a5d02272aa770cf9f0cc4945f8a09acc724755fa246030db git_head=3338dd7095b678984d87b04e8b713d1e7e8efe26
+soak binary sha256=7fba646ec1978bf947bfc4de49af303b1bb42100ab9ae43dfad1a5fabeb2d878 git_head=ce85c3d800d6f089457e2f3a10b5427b56f7f5cc
 soak source_dirty=true device_mode=simulator platform=Darwin arm64
-soak sample utc=2026-12-19T16:36:53Z elapsed_seconds=0 cpu_percent=25.2 rss_kib=17008 frame=0 viewers=1 rotations=0
-control probe utc=2026-12-19T16:36:55.986Z cycle=1 reason=heartbeat_timeout release_ms=2493
-slow viewer probe utc=2026-12-19T16:37:02.800Z eviction_ms=6813 frame=87
+soak sample utc=2026-12-19T16:54:22Z elapsed_seconds=0 cpu_percent=21.7 rss_kib=17024 frame=0 viewers=1 rotations=0
+control probe utc=2026-12-19T16:54:25.410Z cycle=1 reason=heartbeat_timeout release_ms=2526
+slow viewer probe utc=2026-12-19T16:54:32.221Z eviction_ms=6810 frame=87
 control soak passed cycles=1
-soak sample utc=2026-12-19T16:37:28Z elapsed_seconds=35 cpu_percent=59.3 rss_kib=17888 frame=316 viewers=1 rotations=0
-simulator soak passed seconds=35 samples=33 last_frame=316 rotations=0
+soak sample utc=2026-12-19T16:54:57Z elapsed_seconds=35 cpu_percent=48.9 rss_kib=18096 frame=317 viewers=1 rotations=0
+simulator soak passed seconds=35 samples=33 last_frame=317 rotations=0
 quality gate completed
