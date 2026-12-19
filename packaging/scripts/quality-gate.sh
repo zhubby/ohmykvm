@@ -29,17 +29,23 @@ else
 fi
 printf '%s\n' '== TLS integration =='
 packaging/scripts/test-tls.sh
+printf '%s\n' '== TCP streaming backpressure =='
+python3 packaging/scripts/test-streaming.py
 printf '%s\n' '== Packaging shell syntax =='
 for file in packaging/scripts/*.sh packaging/hidg/*.sh; do
     if head -n 1 "$file" | grep -q bash; then bash -n "$file"; else sh -n "$file"; fi
 done
+python3 packaging/scripts/test-hid-descriptors.py
+python3 packaging/scripts/test-third-party-notices.py
+python3 packaging/scripts/third-party-notices.py --output "$stage/notices"
+export NOTICES_DIR="$stage/notices"
 printf '%s\n' '== Packaging dry-run =='
 DRY_RUN=1 RELEASE=target/release WEB_DIST=web/dist ROOT="$stage" VERSION=quality packaging/scripts/install.sh >/dev/null
 DRY_RUN=1 RELEASE=target/release WEB_DIST=web/dist ROOT="$stage" VERSION=quality-next packaging/scripts/upgrade.sh >/dev/null
 ROOT="$stage" packaging/scripts/rollback.sh --dry-run >/dev/null
 DRY_RUN=1 ROOT="$stage" packaging/scripts/uninstall.sh >/dev/null
 printf '%s\n' '== Release build and staged deployment test =='
-cargo build --release --locked -p kvm-server
+cargo build --release --locked -p kvm-server -p kvm-agent --bins
 RELEASE=target/release WEB_DIST=web/dist packaging/scripts/test-deployment.sh
 if ((SOAK_SECONDS > 0)); then
     printf '== Simulator soak (%s seconds) ==\n' "$SOAK_SECONDS"

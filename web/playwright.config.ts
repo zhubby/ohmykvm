@@ -10,7 +10,7 @@ export default defineConfig({
   use: { baseURL, channel: process.env.PLAYWRIGHT_CHANNEL },
   projects: [
     { name: 'simulator', testMatch: 'console.spec.ts' },
-    { name: 'authentication', testMatch: 'auth.spec.ts', use: { baseURL: 'http://127.0.0.1:18788' } },
+    { name: 'authentication', testMatch: ['auth.spec.ts', 'admin.spec.ts'], use: { baseURL: 'http://127.0.0.1:18788' } },
   ],
   webServer: [{
     command: 'cargo run --locked -p kvm-server',

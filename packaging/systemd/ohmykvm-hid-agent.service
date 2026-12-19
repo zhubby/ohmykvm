@@ -1,0 +1,42 @@
+[Unit]
+Description=ohmykvm independently timed USB HID agent
+Requires=ohmykvm-hid.service
+After=ohmykvm-hid.service
+Before=ohmykvm.service
+ConditionPathExists=/dev/hidg0
+ConditionPathExists=/dev/hidg1
+
+[Service]
+Type=simple
+User=ohmykvm
+Group=ohmykvm
+SupplementaryGroups=input
+EnvironmentFile=-/etc/ohmykvm/ohmykvm.env
+Environment=OHMYKVM_HID_SOCKET=/run/ohmykvm-hid/control.sock
+Environment=OHMYKVM_HID_KEYBOARD=/dev/hidg0
+Environment=OHMYKVM_HID_MOUSE=/dev/hidg1
+RuntimeDirectory=ohmykvm-hid
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/lib/ohmykvm/current/hid-agent
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/hidg0 rw
+DeviceAllow=/dev/hidg1 rw
+ReadWritePaths=/run/ohmykvm-hid
+
+[Install]
+WantedBy=multi-user.target

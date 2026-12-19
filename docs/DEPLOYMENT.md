@@ -51,3 +51,38 @@ TLS 模式禁止远程首次初始化。当前设备仍是模拟源，开放管�
 
 `packaging/scripts/test-tls.sh` 使用一次性证书和数据库实测证书验证、Secure Cookie 与 SIGTERM 退出。
 脚本不会修改系统信任库。正式证书部署、真实 systemd 和 Linux 权限仍需在 Linux 环境核对。
+
+## 持久配置与账号管理
+
+管理员可通过控制台的管理入口配置会话有效期、视频写入超时、审计保留量和连接数。
+`GET /api/v1/configuration` 同时返回已保存配置和当前生效版本。
+`PUT /api/v1/configuration` 使用提交的 `revision` 做并发检查，冲突返回 409。
+配置保存后重启服务生效，当前会话保持原有到期时间。模拟视频固定为 MJPG 1280×720、10 FPS。
+SQLite 自动从 schema v1 迁移到 v2，保留用户、会话和审计，遇到未来版本会拒绝启动。
+默认审计保留 10000 条，允许设置 100–100000 条，删除旧记录与新记录写入在同一事务内完成。
+
+`/api/v1/users` 支持管理员创建和列出账号，`/api/v1/users/{id}` 支持更改角色、密码和删除。
+最多保留 256 个账号，禁止删除或降级最后一个管理员。账号变更撤销该用户的既有会话，
+同时终止关联的视频和控制连接。旧版没有用户归属的会话会一并撤销，避免保留无法确定归属的权限。
+管理员操作不会返回密码哈希，也不会把密码写入审计或浏览器存储。
+
+视频为每位查看者保留有界队列，并通过独立发送任务和 TCP 写入超时处理背压。
+慢查看者会释放连接名额，其他查看者和控制 watchdog 可以继续运行。
+HTTP 与 HTTPS 停机均保留最长 5 秒的连接清理时间。
+
+## HID 代理与授权文件
+
+发布构建现需同时构建 `kvm-server` 和 `hid-agent`，安装前生成第三方清单。
+
+```sh
+cargo build --release --locked -p kvm-server -p kvm-agent --bins
+python3 packaging/scripts/third-party-notices.py --output target/third-party-notices
+NOTICES_DIR=target/third-party-notices RELEASE=target/release WEB_DIST=web/dist DRY_RUN=1 ROOT=/tmp/ohmykvm-stage packaging/scripts/install.sh
+```
+
+安装携带 Apache-2.0 的 `LICENSE`、`NOTICE` 和第三方授权清单。清单包含锁定依赖的原始授权文件，
+记录来源和内容摘要。说明见 [第三方授权](THIRD_PARTY.md)。生成检查不构成法律兼容性结论。
+
+`hid-agent` 有独立单调时钟租约检查、私有 Unix socket 和有界协议，Linux 设备打开使用非阻塞方式。
+服务模板尚不自动启用。当前控制面仍使用内存 HID，代理接入仍在开发。
+真实 Gadget 节点权限、UDC 和目标机枚举必须在阶段 8 验收。ConfigFS 描述符已经通过离线长度和键码范围测试。

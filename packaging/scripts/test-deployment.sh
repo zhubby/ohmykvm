@@ -5,11 +5,12 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 RELEASE=${RELEASE:-target/release}
 WEB_DIST=${WEB_DIST:-web/dist}
+NOTICES_DIR=${NOTICES_DIR:-target/third-party-notices}
 stage=$(mktemp -d "${TMPDIR:-/tmp}/ohmykvm-deployment.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 cd "$REPO_ROOT"
 
-[[ -x "$RELEASE/kvm-server" && -f "$WEB_DIST/index.html" ]] || {
+[[ -x "$RELEASE/kvm-server" && -x "$RELEASE/hid-agent" && -f "$WEB_DIST/index.html" && -f "$NOTICES_DIR/inventory.json" ]] || {
     printf '%s\n' 'build kvm-server in release mode and the web console before running this test' >&2
     exit 1
 }
@@ -39,7 +40,11 @@ for path in sys.argv[1:]:
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o755, path
 PYTHON
 [[ -f "$root/etc/ohmykvm/ohmykvm.env.example" ]]
-for file in ohmykvm.service ohmykvm-hid.service; do
+cmp LICENSE "$app/current/LICENSE"
+cmp NOTICE "$app/current/NOTICE"
+cmp "$NOTICES_DIR/inventory.json" "$app/current/third-party-notices/inventory.json"
+cmp "$RELEASE/hid-agent" "$app/current/hid-agent"
+for file in ohmykvm.service ohmykvm-hid.service ohmykvm-hid-agent.service; do
     [[ -f "$root/etc/systemd/system/$file" ]]
 done
 [[ -f "$root/usr/lib/sysusers.d/ohmykvm.conf" && -f "$root/usr/lib/tmpfiles.d/ohmykvm.conf" ]]
@@ -64,6 +69,7 @@ cmp "$RELEASE/kvm-server" "$app/current/kvm-server"
 
 env ROOT="$root" PREFIX=/usr DRY_RUN=0 packaging/scripts/uninstall.sh
 [[ ! -e "$app" ]]
+[[ ! -e "$root/etc/systemd/system/ohmykvm-hid-agent.service" ]]
 [[ ! -e "$root/etc/systemd/system/ohmykvm.service" && ! -e "$root/etc/systemd/system/ohmykvm-hid.service" ]]
 [[ ! -e "$root/usr/lib/sysusers.d/ohmykvm.conf" && ! -e "$root/usr/lib/tmpfiles.d/ohmykvm.conf" ]]
 [[ -f "$root/etc/ohmykvm/retained.conf" && -f "$root/var/lib/ohmykvm/retained.state" && -f "$root/var/log/ohmykvm/retained.log" ]]

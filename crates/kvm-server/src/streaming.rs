@@ -1,0 +1,157 @@
+//! Bounded frame delivery with an independent backpressure deadline.
+//! A watch channel retains the latest capture frame. This task holds at most
+//! one outgoing frame and one queued frame. Unconsumed bodies release their
+//! viewer slot without waiting for Hyper to poll them again.
+use crate::video::Frame;
+use axum::body::{Body, Bytes};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+
+struct ViewerSlot(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
+impl Drop for ViewerSlot {
+    fn drop(&mut self) {
+        self.0.lock().expect("viewer slot mutex poisoned").take();
+    }
+}
+
+pub fn mjpeg(
+    mut frames: watch::Receiver<Frame>,
+    mut ended: watch::Receiver<()>,
+    slot: OwnedSemaphorePermit,
+    write_timeout: Duration,
+) -> Body {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let (cancel, mut cancelled) = watch::channel(());
+    let shared_slot = Arc::new(Mutex::new(Some(slot)));
+    let body_slot = ViewerSlot(shared_slot.clone());
+    tokio::spawn(async move {
+        let _slot = ViewerSlot(shared_slot);
+        let _cancel = cancel;
+        loop {
+            tokio::select! {
+                biased;
+                _ = ended.changed() => break,
+                _ = sender.closed() => break,
+                result = frames.changed() => if result.is_err() { break; },
+            }
+            // Do not retain the watch borrow across an await.
+            let frame = frames.borrow_and_update().clone();
+            let chunk = multipart(frame);
+            let delivered = tokio::select! {
+                biased;
+                _ = ended.changed() => break,
+                result = tokio::time::timeout(write_timeout, sender.send(chunk)) => result,
+            };
+            if !matches!(delivered, Ok(Ok(()))) {
+                break;
+            }
+        }
+    });
+    Body::from_stream(async_stream::stream! {
+        let _slot = body_slot;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancelled.changed() => break,
+                chunk = receiver.recv() => match chunk { Some(chunk) => chunk, None => break },
+            };
+            yield Ok::<Bytes, io::Error>(chunk);
+        }
+    })
+}
+
+fn multipart(frame: Frame) -> Bytes {
+    let mut chunk = Vec::with_capacity(frame.jpeg.len() + 128);
+    chunk.extend_from_slice(
+        format!(
+            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Frame-Seq: {}\r\n\r\n",
+            frame.jpeg.len(),
+            frame.seq
+        )
+        .as_bytes(),
+    );
+    chunk.extend_from_slice(&frame.jpeg);
+    chunk.extend_from_slice(b"\r\n");
+    Bytes::from(chunk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    fn frame(seq: u64) -> Frame {
+        Frame {
+            seq,
+            jpeg: Bytes::from_static(b"jpeg"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_body_releases_slot_while_healthy_viewer_receives_latest_frame() {
+        let (source, _) = watch::channel(frame(0));
+        let (end, _) = watch::channel(());
+        let slots = Arc::new(Semaphore::new(2));
+        let stalled = mjpeg(
+            source.subscribe(),
+            end.subscribe(),
+            slots.clone().acquire_owned().await.unwrap(),
+            Duration::from_secs(1),
+        );
+        let mut healthy = mjpeg(
+            source.subscribe(),
+            end.subscribe(),
+            slots.clone().acquire_owned().await.unwrap(),
+            Duration::from_secs(1),
+        );
+        source.send_replace(frame(1));
+        tokio::task::yield_now().await;
+        assert!(
+            healthy
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .windows(16)
+                .any(|part| part == b"X-Frame-Seq: 1\r\n")
+        );
+        source.send_replace(frame(2));
+        tokio::task::yield_now().await;
+        healthy.frame().await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(slots.available_permits(), 1);
+        source.send_replace(frame(3));
+        assert!(healthy.frame().await.unwrap().is_ok());
+        drop(stalled);
+        drop(healthy);
+        tokio::task::yield_now().await;
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn revoked_session_cancels_delivery_even_when_body_is_unpolled() {
+        let (source, _) = watch::channel(frame(0));
+        let (end, ended) = watch::channel(());
+        let slots = Arc::new(Semaphore::new(1));
+        let body = mjpeg(
+            source.subscribe(),
+            ended,
+            slots.clone().acquire_owned().await.unwrap(),
+            Duration::from_secs(5),
+        );
+        drop(end);
+        tokio::task::yield_now().await;
+        assert_eq!(slots.available_permits(), 1);
+        assert!(body.collect().await.unwrap().to_bytes().is_empty());
+        assert_eq!(source.receiver_count(), 0);
+    }
+}

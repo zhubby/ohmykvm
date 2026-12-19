@@ -1,6 +1,7 @@
 //! TLS transport built on rustls and axum-server.
+use crate::transport::WriteTimeoutAcceptor;
 use axum::{Router, http::Uri};
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use std::{future::Future, io, net::TcpListener, path::PathBuf, time::Duration};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -76,6 +77,7 @@ pub async fn serve(
     listener: TcpListener,
     app: Router,
     settings: TlsSettings,
+    write_timeout: Duration,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     // Select the established AWS-LC provider explicitly, including builds that
@@ -88,7 +90,31 @@ pub async fn serve(
         shutdown.await;
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(5)));
     });
-    let result = axum_server::from_tcp_rustls(listener, config)?
+    let acceptor = RustlsAcceptor::new(config).acceptor(WriteTimeoutAcceptor(write_timeout));
+    let result = axum_server::from_tcp(listener)?
+        .acceptor(acceptor)
+        .handle(handle)
+        .serve(app.into_make_service())
+        .await;
+    task.abort();
+    result?;
+    Ok(())
+}
+
+pub async fn serve_http(
+    listener: TcpListener,
+    app: Router,
+    write_timeout: Duration,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Error> {
+    let handle = axum_server::Handle::new();
+    let shutdown_handle = handle.clone();
+    let task = tokio::spawn(async move {
+        shutdown.await;
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(5)));
+    });
+    let result = axum_server::from_tcp(listener)?
+        .acceptor(WriteTimeoutAcceptor(write_timeout))
         .handle(handle)
         .serve(app.into_make_service())
         .await;

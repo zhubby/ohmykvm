@@ -1,6 +1,8 @@
-use axum::body::{Body, Bytes};
+#[cfg(test)]
+use axum::body::Body;
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
+use axum::extract::{Path as ApiPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,7 +17,6 @@ use kvm_security::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,10 +28,13 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod auth_tests;
+mod configuration;
 mod control;
 mod hid;
 mod storage;
+mod streaming;
 mod tls;
+mod transport;
 mod video;
 
 #[derive(Clone)]
@@ -43,6 +47,7 @@ struct AppState {
     video_slots: Arc<Semaphore>,
     socket_slots: Arc<Semaphore>,
     public_origin: Option<String>,
+    configuration: Arc<configuration::ServerConfiguration>,
 }
 
 struct AuthState {
@@ -57,6 +62,7 @@ struct Session {
     id: Uuid,
     ended: watch::Receiver<()>,
     role: Role,
+    token: String,
 }
 
 const LOGIN_RATE_CAPACITY: u32 = 5;
@@ -133,11 +139,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         *control.lock().await = Control::default();
     };
     if let Some(settings) = tls_settings {
-        tls::serve(listener.into_std()?, app, settings, shutdown).await?;
+        tls::serve(
+            listener.into_std()?,
+            app,
+            settings,
+            Duration::from_secs(state.configuration.video_write_timeout_seconds),
+            shutdown,
+        )
+        .await?;
     } else {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        tls::serve_http(
+            listener.into_std()?,
+            app,
+            Duration::from_secs(state.configuration.video_write_timeout_seconds),
+            shutdown,
+        )
+        .await?;
     }
     watchdog.abort();
     Ok(())
@@ -168,7 +185,11 @@ fn state_with_database(
     session_key: &[u8],
     database: storage::Database,
 ) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
-    let signer = SessionSigner::new(session_key, Duration::from_secs(8 * 3600))?;
+    let configuration = Arc::new(database.load_configuration()?);
+    let signer = SessionSigner::new(
+        session_key,
+        Duration::from_secs(configuration.session_lifetime_seconds),
+    )?;
     let device = FakeDeviceAgent::new(VideoMode {
         pixel_format: "MJPG".to_owned(),
         width: video::WIDTH,
@@ -181,8 +202,11 @@ fn state_with_database(
     let _configuration_version = database.configuration_version()?;
     Ok(AppState {
         video: video::start(),
-        video_slots: Arc::new(Semaphore::new(8)),
-        socket_slots: Arc::new(Semaphore::new(16)),
+        video_slots: Arc::new(Semaphore::new(configuration.max_video_viewers as usize)),
+        socket_slots: Arc::new(Semaphore::new(
+            configuration.max_control_connections as usize,
+        )),
+        configuration,
         public_origin: None,
         control: Arc::new(Mutex::new(Control::default())),
         auth: Arc::new(Mutex::new(AuthState {
@@ -206,6 +230,15 @@ fn build_router(state: AppState, dist: PathBuf) -> Router {
     Router::new()
         .route("/api/v1/me", get(me))
         .route("/api/v1/audit", get(audit))
+        .route(
+            "/api/v1/configuration",
+            get(get_configuration).put(put_configuration),
+        )
+        .route("/api/v1/users", get(list_users).post(create_user))
+        .route(
+            "/api/v1/users/{id}",
+            axum::routing::put(update_user).delete(delete_user),
+        )
         .route("/api/v1/status", get(status))
         .route("/api/v1/capabilities", get(capabilities))
         .route(
@@ -325,12 +358,7 @@ async fn auth_status(State(state): State<AppState>) -> Response {
 }
 
 fn credentials_valid(credentials: &Credentials) -> bool {
-    !credentials.username.is_empty()
-        && credentials.username.len() <= 64
-        && credentials
-            .username
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+    storage::validate_username(&credentials.username)
         && (12..=1024).contains(&credentials.password.len())
 }
 
@@ -397,8 +425,8 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
         return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
     let dev_mode = state.auth.lock().await.dev_mode;
-    let (role, actor) = if dev_mode {
-        (Role::Operator, "development".to_owned())
+    let (role, actor, verified_user) = if dev_mode {
+        (Role::Operator, "development".to_owned(), None)
     } else {
         let credentials: Credentials = match serde_json::from_slice(&body) {
             Ok(value) => value,
@@ -453,9 +481,19 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
             }
             return error(StatusCode::UNAUTHORIZED, "invalid_credentials");
         };
-        (user.role, user.id)
+        (user.role, user.id.clone(), Some(user))
     };
     let issued = with_auth(state.auth.clone(), move |auth| {
+        if let Some(user) = &verified_user
+            && auth
+                .database
+                .user(&user.username)
+                .map_err(|_| "storage_error")?
+                .as_ref()
+                != Some(user)
+        {
+            return Err("credentials_changed");
+        }
         auth.sessions.purge_expired(now_seconds());
         if auth.sessions.len() >= 256 {
             return Err("session_limit");
@@ -465,6 +503,9 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
             .sessions
             .issue(&signer, role)
             .map_err(|_| "session_issue_failed")?;
+        if verified_user.is_some() {
+            auth.sessions.set_user(claims.session_id, &actor);
+        }
         if auth
             .database
             .save_sessions_with_audit(
@@ -481,6 +522,9 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
     .await;
     let (token, claims) = match issued {
         Ok(Ok(issued)) => issued,
+        Ok(Err("credentials_changed")) => {
+            return error(StatusCode::UNAUTHORIZED, "invalid_credentials");
+        }
         Ok(Err("session_limit")) => return error(StatusCode::SERVICE_UNAVAILABLE, "session_limit"),
         _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
@@ -562,6 +606,7 @@ async fn require_session(
         id: session_id,
         ended,
         role: stored.role,
+        token,
     });
     next.run(request).await
 }
@@ -625,6 +670,245 @@ async fn audit(State(state): State<AppState>, Extension(session): Extension<Sess
     }
     match with_auth(state.auth.clone(), |auth| auth.database.recent_audit(100)).await {
         Ok(Ok(events)) => Json(json!({"events":events})).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+fn ensure_admin(auth: &AuthState, token: &str) -> Result<(), storage::UserManagementError> {
+    if !auth
+        .sessions
+        .validate(&auth.signer, token)
+        .is_ok_and(|session| session.role == Role::Admin)
+    {
+        return Err(storage::UserManagementError::Invalid(
+            "administrator session ended",
+        ));
+    }
+    Ok(())
+}
+
+fn user_error(failure: storage::UserManagementError) -> Response {
+    match failure {
+        storage::UserManagementError::Invalid("administrator session ended") => {
+            error(StatusCode::UNAUTHORIZED, "session_required")
+        }
+        storage::UserManagementError::Invalid(_) => error(StatusCode::BAD_REQUEST, "invalid_user"),
+        storage::UserManagementError::Conflict(_) => error(StatusCode::CONFLICT, "user_conflict"),
+        storage::UserManagementError::NotFound => error(StatusCode::NOT_FOUND, "user_not_found"),
+        storage::UserManagementError::Storage(_) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error")
+        }
+    }
+}
+
+async fn list_users(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    match with_auth(
+        state.auth.clone(),
+        |auth| -> Result<Vec<storage::UserSummary>, storage::UserManagementError> {
+            auth.database.list_users()
+        },
+    )
+    .await
+    {
+        Ok(Ok(users)) => Json(json!({"users":users})).into_response(),
+        Ok(Err(failure)) => user_error(failure),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateUser {
+    username: String,
+    password: String,
+    role: Role,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateUser {
+    password: Option<String>,
+    role: Role,
+}
+
+async fn create_user(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Json(user): Json<CreateUser>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if !storage::validate_username(&user.username) || !(12..=1024).contains(&user.password.len()) {
+        return error(StatusCode::BAD_REQUEST, "invalid_user");
+    }
+    let Ok(Ok(hash)) =
+        tokio::task::spawn_blocking(move || Passwords::hash(user.password.as_bytes())).await
+    else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed");
+    };
+    let event = AuditEvent::new(
+        now_seconds(),
+        session.id.to_string(),
+        "create_user",
+        "success",
+    );
+    match with_auth(state.auth.clone(), move |auth| {
+        ensure_admin(auth, &session.token)?;
+        auth.database
+            .create_user(&user.username, &hash, user.role, &event)
+    })
+    .await
+    {
+        Ok(Ok(user)) => (StatusCode::CREATED, Json(user)).into_response(),
+        Ok(Err(failure)) => user_error(failure),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+async fn update_user(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    ApiPath(id): ApiPath<String>,
+    Json(user): Json<UpdateUser>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if user
+        .password
+        .as_ref()
+        .is_some_and(|value| !(12..=1024).contains(&value.len()))
+    {
+        return error(StatusCode::BAD_REQUEST, "invalid_user");
+    }
+    let hash = match user.password {
+        Some(password) => {
+            match tokio::task::spawn_blocking(move || Passwords::hash(password.as_bytes())).await {
+                Ok(Ok(hash)) => Some(hash),
+                _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed"),
+            }
+        }
+        None => None,
+    };
+    let event = AuditEvent::new(
+        now_seconds(),
+        session.id.to_string(),
+        "update_user",
+        "success",
+    );
+    let control = state.control.clone();
+    match with_auth(state.auth.clone(), move |auth| {
+        ensure_admin(auth, &session.token)?;
+        let mut sessions = auth.sessions.clone();
+        let mut revoked = sessions.revoke_user(&id, event.at);
+        revoked.extend(sessions.revoke_unattributed(event.at));
+        let user = auth
+            .database
+            .update_user(&id, hash.as_deref(), user.role, &event, &sessions)?;
+        auth.sessions = sessions;
+        let mut control = control.blocking_lock();
+        for id in &revoked {
+            control.logout(*id);
+        }
+        Ok::<_, storage::UserManagementError>((user, revoked))
+    })
+    .await
+    {
+        Ok(Ok((user, _))) => Json(user).into_response(),
+        Ok(Err(failure)) => user_error(failure),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+async fn delete_user(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    ApiPath(id): ApiPath<String>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let event = AuditEvent::new(
+        now_seconds(),
+        session.id.to_string(),
+        "delete_user",
+        "success",
+    );
+    let control = state.control.clone();
+    match with_auth(state.auth.clone(), move |auth| {
+        ensure_admin(auth, &session.token)?;
+        let mut sessions = auth.sessions.clone();
+        let mut revoked = sessions.revoke_user(&id, event.at);
+        revoked.extend(sessions.revoke_unattributed(event.at));
+        auth.database.delete_user(&id, &event, &sessions)?;
+        auth.sessions = sessions;
+        let mut control = control.blocking_lock();
+        for id in &revoked {
+            control.logout(*id);
+        }
+        Ok::<_, storage::UserManagementError>(revoked)
+    })
+    .await
+    {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(failure)) => user_error(failure),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+async fn get_configuration(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    match with_auth(state.auth.clone(), |auth| auth.database.load_configuration()).await {
+        Ok(Ok(configuration)) => Json(json!({"configuration":configuration, "active_revision":state.configuration.revision, "restart_required":configuration != *state.configuration})).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+async fn put_configuration(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Json(configuration): Json<configuration::ServerConfiguration>,
+) -> Response {
+    if !session.role.allows(Permission::Configure) {
+        return error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let event = AuditEvent::new(
+        now_seconds(),
+        session.id.to_string(),
+        "save_configuration",
+        "success",
+    );
+    match with_auth(state.auth.clone(), move |auth| {
+        if ensure_admin(auth, &session.token).is_err() {
+            return Err(storage::SaveConfigurationError::Storage(
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "session ended").into(),
+            ));
+        }
+        auth.database
+            .save_configuration(configuration.revision, &configuration, &event)
+    })
+    .await
+    {
+        Ok(Ok(configuration)) => {
+            Json(json!({"configuration":configuration, "restart_required":true})).into_response()
+        }
+        Ok(Err(storage::SaveConfigurationError::Conflict { .. })) => {
+            error(StatusCode::CONFLICT, "configuration_conflict")
+        }
+        Ok(Err(storage::SaveConfigurationError::Invalid(_))) => {
+            error(StatusCode::BAD_REQUEST, "invalid_configuration")
+        }
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
 }
@@ -774,38 +1058,25 @@ async fn send(socket: &mut WebSocket, reply: Value) -> bool {
 
 async fn video_stream(
     State(state): State<AppState>,
-    Extension(mut session): Extension<Session>,
+    Extension(session): Extension<Session>,
 ) -> Response {
     let Ok(slot) = state.video_slots.clone().try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "connection_limit");
     };
-    let mut receiver = state.video.subscribe();
-    let stream = async_stream::stream! {
-        let _slot = slot;
-        loop {
-            tokio::select! {
-                biased;
-                _ = session.ended.changed() => break,
-                result = receiver.changed() => if result.is_err() { break; },
-            }
-            let frame = receiver.borrow_and_update().clone();
-            let mut chunk = Vec::with_capacity(frame.jpeg.len() + 96);
-            chunk.extend_from_slice(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ");
-            chunk.extend_from_slice(frame.jpeg.len().to_string().as_bytes());
-            chunk.extend_from_slice(b"\r\nX-Frame-Seq: ");
-            chunk.extend_from_slice(frame.seq.to_string().as_bytes());
-            chunk.extend_from_slice(b"\r\n\r\n");
-            chunk.extend_from_slice(&frame.jpeg);
-            chunk.extend_from_slice(b"\r\n");
-            yield Ok::<Bytes, Infallible>(Bytes::from(chunk));
-        }
-    };
     (
-        [(
-            header::CONTENT_TYPE,
-            "multipart/x-mixed-replace; boundary=frame",
-        )],
-        Body::from_stream(stream),
+        [
+            (
+                header::CONTENT_TYPE,
+                "multipart/x-mixed-replace; boundary=frame",
+            ),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        streaming::mjpeg(
+            state.video.subscribe(),
+            session.ended,
+            slot,
+            Duration::from_secs(state.configuration.video_write_timeout_seconds),
+        ),
     )
         .into_response()
 }

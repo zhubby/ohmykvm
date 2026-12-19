@@ -4,6 +4,7 @@ import {
   LogOut, Maximize, Minimize, Monitor, Mouse, MousePointer2, UnlockKeyhole,
 } from 'lucide-react'
 import VideoFrame from './VideoFrame'
+import AdminSettings from './AdminSettings'
 import { useControl } from './useControl'
 
 const signedOut = 'ohmykvm.sim.signedOut'
@@ -201,10 +202,22 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   const [locked, setLocked] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [displayError, setDisplayError] = useState('')
+  const [administrator, setAdministrator] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const screen = useRef<HTMLElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const occupied = !isControl && status?.lease.active
   const video = status?.video
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch('/api/v1/me', { signal: controller.signal }).then(async response => {
+      if (controller.signal.aborted) return
+      if (response.status === 401) { onSessionEnd(); return }
+      if (response.ok) setAdministrator((await response.json()).role === 'admin')
+    }).catch(() => { if (!controller.signal.aborted) setAdministrator(false) })
+    return () => controller.abort()
+  }, [onSessionEnd])
 
   useEffect(() => {
     const lock = () => setLocked(document.pointerLockElement === frame.current)
@@ -251,10 +264,15 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         <span className="tag">本机模拟器</span>
         <span className="grow" />
         <span className="connection"><i className={online ? 'ok' : ''} />{online ? '控制通道在线' : '正在连接'}</span>
+        {administrator && <button onClick={() => {
+          relinquish()
+          if (document.pointerLockElement) document.exitPointerLock()
+          setSettingsOpen(true)
+        }}>设置与用户</button>}
         <button onClick={logout}><LogOut />退出会话</button>
       </div>
     </header>
-    <main className="workspace">
+    {settingsOpen ? <AdminSettings onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
       <div className="heading">
         <h1>控制台</h1>
         <span><Cable />未连接实机</span>
@@ -314,6 +332,6 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         </aside>
       </div>
       <footer>视频由本机生成，键鼠报告仅写入内存。{status && '心跳中断 ' + status.lease.ttl_ms / 1000 + ' 秒后自动释放键鼠。'}</footer>
-    </main>
+    </main>}
   </>
 }

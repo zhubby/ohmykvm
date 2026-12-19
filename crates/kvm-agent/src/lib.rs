@@ -448,3 +448,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(unix)]
+pub mod hid_runtime;
+
+pub mod capture;

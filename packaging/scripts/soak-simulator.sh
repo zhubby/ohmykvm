@@ -31,6 +31,7 @@ stream_log="$stage/stream.log"
 cookies="$stage/cookies"
 server_pid=''
 stream_pid=''
+control_pid=''
 stop_soak_stream() {
     if [[ -n $stream_pid ]]; then
         kill "$stream_pid" 2>/dev/null || true
@@ -43,6 +44,7 @@ cleanup() {
     # Stop the long-lived stream before the server so curl does not report a
     # transfer error when the listener is torn down.
     stop_soak_stream
+    if [[ -n $control_pid ]]; then kill "$control_pid" 2>/dev/null || true; wait "$control_pid" 2>/dev/null || true; fi
     if [[ -n $server_pid ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
     if ((result != 0)); then
         [[ ! -f $log ]] || cat "$log" >&2
@@ -105,6 +107,9 @@ if not executable:
 print(executable)
 PY
 )
+cp "$server_binary" "$stage/kvm-server"
+server_binary="$stage/kvm-server"
+printf 'soak binary sha256=%s git_head=%s\n' "$(shasum -a 256 "$server_binary" | cut -d ' ' -f1)" "$(git rev-parse HEAD)"
 OHMYKVM_LISTEN="$ADDRESS" OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY="$KEY" \
     "$server_binary" >"$log" 2>&1 &
 server_pid=$!
@@ -122,6 +127,10 @@ for _ in {1..100}; do
 done
 ((ready)) || { printf 'simulator server did not become ready\n' >&2; exit 1; }
 open_soak_session
+control_seconds=$((SECONDS_TO_RUN < ROTATE_SECONDS ? SECONDS_TO_RUN : ROTATE_SECONDS - 5))
+((control_seconds > 0)) || control_seconds=1
+node packaging/scripts/soak-control.mjs "$ADDRESS" "$cookies" "$control_seconds" &
+control_pid=$!
 
 started=$SECONDS
 end=$((started + SECONDS_TO_RUN))
@@ -135,8 +144,17 @@ while ((SECONDS < end)); do
     check_soak_processes
     if ((SECONDS >= next_rotation)); then
         # Revoke old sessions before replacing them, well before cookie expiry.
+        # Coordinate rotation with a completed control probe so cookies cannot
+        # change between its WebSocket handshake and lease request.
+        wait "$control_pid"
+        control_pid=''
         close_soak_session
         open_soak_session
+        remaining=$((end - SECONDS))
+        control_seconds=$((remaining < ROTATE_SECONDS ? remaining : ROTATE_SECONDS - 5))
+        ((control_seconds > 0)) || control_seconds=1
+        node packaging/scripts/soak-control.mjs "$ADDRESS" "$cookies" "$control_seconds" &
+        control_pid=$!
         rotations=$((rotations + 1))
         next_rotation=$((SECONDS + ROTATE_SECONDS))
         # Encoding may pause briefly between viewers. Resume progress checks
@@ -160,5 +178,7 @@ done
 ((samples > 0))
 check_soak_processes
 sample_soak_metrics
+wait "$control_pid"
+control_pid=''
 close_soak_session
 printf 'simulator soak passed seconds=%s samples=%s last_frame=%s rotations=%s\n' "$SECONDS_TO_RUN" "$samples" "$last_seq" "$rotations"

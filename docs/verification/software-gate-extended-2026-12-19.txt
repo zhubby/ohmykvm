@@ -1,0 +1,251 @@
+== Rust format ==
+== Rust clippy ==
+    Checking kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+    Checking kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+== Rust tests ==
+   Compiling kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+   Compiling tokio-rustls v0.26.6
+   Compiling axum-server v0.8.0
+   Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.67s
+     Running unittests src/lib.rs (target/debug/build/kvm-agent/c12dd61a1048c8cd/out/kvm_agent-c12dd61a1048c8cd)
+
+running 33 tests
+test capture::tests::truncated_oversized_invalid_and_mismatched_frames_disable_until_reconnect ... ok
+test capture::tests::capture_limits_and_unadvertised_modes_are_rejected ... ok
+test capture::tests::clock_reversal_between_partial_polls_disables_capture ... ok
+test hid_backend::tests::failed_write_requires_explicit_recovery_and_never_replays_motion ... ok
+test capture::tests::timeout_and_reconnect_discard_old_frame_and_keep_cumulative_metrics ... ok
+test capture::tests::partial_reads_preserve_segments_and_do_not_terminate_at_embedded_eoi ... ok
+test hid_backend::tests::release_attempts_mouse_even_when_keyboard_fails ... ok
+test hid_backend::tests::stale_release_replay_and_expired_heartbeat_cannot_affect_new_lease ... ok
+test hid_backend::tests::independent_deadline_releases_input_without_more_messages ... ok
+test hid_backend::tests::short_reports_fail_without_sending_a_second_fragment ... ok
+test hid_backend::tests::file_backend_clears_both_interfaces_before_first_input ... ok
+test hid_backend::tests::watchdog_retries_only_release_after_write_failure ... ok
+test capture::tests::concatenated_frames_are_delivered_once_and_finite_files_are_supported ... ok
+test hid_runtime::tests::production_device_open_is_explicitly_unsupported ... ok
+test capture::tests::discovery_rejects_escaped_alias_directories_and_bounds_names ... ok
+test capture::tests::stable_discovery_ignores_escaped_nodes_and_handles_missing_metadata ... ok
+test capture::tests::device_reenumeration_keeps_identity_and_removes_offline_nodes ... ok
+test hid_runtime::tests::restart_starts_neutral_and_preserves_occupied_paths ... ok
+test tests::alternating_power_actions_cannot_bypass_cooldown_or_overlap_pulses ... ok
+test tests::capabilities_distinguish_available_unknown_and_offline ... ok
+test tests::capture_faults_are_visible_and_recovery_is_deterministic ... ok
+test tests::duplicate_and_blank_power_action_names_are_rejected ... ok
+test tests::hid_offline_and_release_clear_stale_state ... ok
+test tests::power_actions_are_allowlisted_and_rate_limited ... ok
+test hid_runtime::tests::failed_input_is_discarded_and_only_neutral_reports_are_retried ... ok
+test hid_runtime::tests::only_one_client_is_accepted_and_hello_is_required ... ok
+test hid_runtime::tests::disconnect_and_stop_release_input ... ok
+test hid_runtime::tests::fresh_handshake_rejects_replay_from_an_old_connection ... ok
+test hid_runtime::tests::report_shapes_key_usages_and_motion_bounds_are_checked ... ok
+test hid_runtime::tests::lease_expires_without_further_messages ... ok
+test hid_runtime::tests::stale_sequence_generation_and_ttl_are_rejected ... ok
+test hid_runtime::tests::truncated_oversized_and_invalid_requests_release_input ... ok
+test hid_runtime::tests::flood_and_response_backpressure_cannot_pause_the_timer ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+     Running unittests src/bin/hid-agent.rs (target/debug/build/kvm-agent/487ec95397ae8fac/out/hid_agent-487ec95397ae8fac)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/kvm-protocol/28adda8bc079136c/out/kvm_protocol-28adda8bc079136c)
+
+running 2 tests
+test tests::unavailable_capability_never_fakes_a_value ... ok
+test tests::input_roundtrip_and_validation_are_versioned ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/kvm-security/784d2d78c79ed07a/out/kvm_security-784d2d78c79ed07a)
+
+running 9 tests
+test tests::origin_requires_exact_match_for_mutations_and_websockets ... ok
+test tests::roles_and_rate_limits_are_enforced ... ok
+test tests::audit_details_redact_secrets ... ok
+test tests::snapshots_without_user_id_remain_readable_and_can_be_revoked ... ok
+test tests::session_tokens_are_signed_and_expire ... ok
+test tests::session_store_supports_roles_revocation_and_snapshots ... ok
+test tests::account_attribution_revokes_only_selected_sessions_and_persists ... ok
+test tests::encoded_argon2id_validation_rejects_other_algorithms_and_incomplete_records ... ok
+test tests::argon2_hash_verifies_and_uses_salt ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running unittests src/main.rs (target/debug/build/kvm-server/381804663af1bd8d/out/kvm_server-381804663af1bd8d)
+
+running 59 tests
+test auth_tests::initialization_credentials_have_bounded_input ... ok
+test configuration::tests::default_round_trip_matches_the_active_simulator ... ok
+test configuration::tests::schema_video_mode_and_unknown_fields_are_rejected ... ok
+test configuration::tests::numeric_boundaries_are_validated_during_deserialization ... ok
+test control::tests::logout_and_session_expiration_close_streams_and_clear_reports ... ok
+test control::tests::late_input_release_and_disconnect_cannot_affect_the_next_lease ... ok
+test control::tests::only_the_connected_owner_can_control_or_release ... ok
+test control::tests::valid_heartbeat_extends_deadline_but_replays_and_input_do_not ... ok
+test hid::tests::drag_carries_buttons_but_never_replays_motion_or_wheel ... ok
+test hid::tests::malformed_events_leave_both_reports_unchanged ... ok
+test hid::tests::modifiers_and_duplicate_presses_do_not_consume_key_slots ... ok
+test hid::tests::release_all_emits_two_neutral_reports_each_time ... ok
+test control::tests::watchdog_releases_silent_owner_and_keeps_idle_viewer ... ok
+test auth_tests::video_connections_are_bounded_and_dropping_a_response_returns_its_slot ... ok
+test http_tests::rate_limit_clock_uses_the_process_monotonic_origin ... ok
+test auth_tests::operator_cannot_read_audit_and_development_cannot_initialize_admin ... ok
+test storage::tests::audit_is_redacted_even_when_details_were_inserted_directly ... ok
+test http_tests::login_rate_limit_ignores_untrusted_forwarded_headers ... ok
+test storage::tests::exhausted_revision_is_rejected_without_overflow ... ok
+test http_tests::auth_origin_csrf_and_session_revocation_are_enforced_at_http_boundary ... ok
+test storage::tests::configured_retention_applies_to_every_database_write ... ok
+test storage::tests::failed_configuration_audit_rolls_back_configuration_and_revision ... ok
+test storage::tests::failed_audit_does_not_commit_session_changes ... ok
+test storage::tests::failed_migration_rolls_back_schema_and_configuration ... ok
+test storage::tests::failed_retention_pruning_rolls_back_configuration_audit_and_sessions ... ok
+test storage::tests::fresh_configuration_and_saved_revision_survive_restart ... ok
+test storage::tests::inconsistent_or_future_stored_configuration_is_rejected ... ok
+test storage::tests::invalid_configuration_is_rejected_before_any_write ... ok
+test storage::tests::newer_database_schema_is_rejected ... ok
+test storage::tests::session_revocation_and_audit_persist_atomically ... ok
+test storage::tests::stale_writer_receives_typed_conflict_without_mutation ... ok
+test storage::tests::version_one_migration_preserves_credentials_sessions_and_audit ... ok
+test http_tests::viewer_role_cannot_request_a_control_lease ... ok
+test auth_tests::failed_logout_is_retryable_and_cannot_restore_access_after_audit_failure ... ok
+test storage::users::tests::audit_contains_only_fixed_metadata_without_passwords ... ok
+test storage::users::tests::failed_audit_rolls_back_create_update_delete_and_session_changes ... ok
+test storage::users::tests::final_admin_is_protected_but_another_admin_allows_change ... ok
+test storage::users::tests::password_change_and_deletion_require_session_revocation ... ok
+test storage::users::tests::role_change_persists_revocation_and_legacy_revocation_across_restart ... ok
+test storage::users::tests::account_limit_is_enforced_and_list_is_bounded ... ok
+test storage::users::tests::session_persistence_failure_rolls_back_account_update_and_deletion ... ok
+test storage::users::tests::usernames_password_hashes_duplicates_and_safe_responses ... ok
+test streaming::tests::revoked_session_cancels_delivery_even_when_body_is_unpolled ... ok
+test streaming::tests::stalled_body_releases_slot_while_healthy_viewer_receives_latest_frame ... ok
+test tls::tests::tls_requires_complete_configuration_and_an_exact_https_origin ... ok
+test transport::tests::blocked_socket_times_out_without_body_polling ... ok
+test transport::tests::successful_progress_resets_deadline_and_idle_sockets_are_allowed ... ok
+test storage::users::tests::simultaneous_deletions_cannot_remove_both_administrators ... ok
+test auth_tests::concurrent_initialization_creates_one_admin ... ok
+test storage::tests::first_admin_and_schema_persist_across_reopen ... ok
+test storage::tests::initialization_and_its_audit_roll_back_together ... ok
+test video::tests::first_frame_is_a_valid_jpeg_with_expected_dimensions ... ok
+test auth_tests::tls_origin_is_fixed_and_cookies_are_secure ... ok
+test video::tests::simulator_pauses_without_subscribers ... ok
+test auth_tests::initialization_password_auth_audit_restart_and_logout_are_persistent ... ok
+test storage::users::tests::password_replacement_is_persisted_and_absent_hash_preserves_it ... ok
+test auth_tests::admin_configuration_users_revocation_and_restart_are_enforced ... ok
+test video::tests::last_viewer_leaving_during_encoding_does_not_stop_future_streams ... ok
+test auth_tests::sqlite_lock_wait_does_not_delay_the_control_watchdog ... ok
+
+test result: ok. 59 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.65s
+
+   Doc-tests kvm_agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kvm_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kvm_security
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== Web build and type check ==
+
+> ohmykvm-web@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 1672 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.46 kB │ gzip:  0.30 kB
+dist/assets/index-CNTW74PZ.css    7.02 kB │ gzip:  2.28 kB
+dist/assets/index-BIkuQc-3.js   252.94 kB │ gzip: 80.14 kB
+✓ built in 601ms
+== Playwright ==
+
+> ohmykvm-web@0.1.0 test
+> playwright test
+
+[WebServer]    Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.18s
+[WebServer]      Running `target/debug/kvm-server`
+[WebServer]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+[WebServer]      Running `target/debug/kvm-server`
+
+Running 12 tests using 1 worker
+
+(node:84445) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 [simulator] › tests/console.spec.ts:25:1 › 两个独立会话交接控制权，失焦时释放按键和鼠标 (3.6s)
+  ✓   2 [simulator] › tests/console.spec.ts:60:1 › 退出会话终止已打开的视频流，重新进入时只读 (978ms)
+(node:84472) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   3 [authentication] › tests/admin.spec.ts:50:1 › 管理员管理入口会归还控制权，窄屏设置保留固定视频模式 (403ms)
+  ✓   4 [authentication] › tests/admin.spec.ts:68:3 › operator 角色没有管理入口 (122ms)
+  ✓   5 [authentication] › tests/admin.spec.ts:68:3 › viewer 角色没有管理入口 (121ms)
+  ✓   6 [authentication] › tests/admin.spec.ts:68:3 › unknown 角色没有管理入口 (116ms)
+  ✓   7 [authentication] › tests/admin.spec.ts:76:1 › 角色读取被拒绝时不显示管理入口 (227ms)
+  ✓   8 [authentication] › tests/admin.spec.ts:88:1 › 配置范围验证、冲突载入与重试保存显示重启要求 (430ms)
+  ✓   9 [authentication] › tests/admin.spec.ts:125:1 › 创建用户、更新时省略空密码、删除确认及最后管理员冲突 (621ms)
+  ✓  10 [authentication] › tests/admin.spec.ts:177:1 › 管理请求失去授权后结束会话 (252ms)
+  ✓  11 [authentication] › tests/auth.spec.ts:3:1 › 首次初始化、密码登录、刷新恢复与退出后只读 (1.9s)
+  ✓  12 [authentication] › tests/auth.spec.ts:45:1 › 初始化冲突与登录限流给出可重试提示 (270ms)
+
+  12 passed (15.2s)
+== TLS integration ==
+TLS integration passed with certificate verification, secure cookies and SIGTERM shutdown
+== TCP streaming backpressure ==
+TCP streaming passed stalled_viewer_removed=true healthy_frames=60 last_frame=60 elapsed_seconds=6.52
+== Packaging shell syntax ==
+test_input_lengths_match_configured_reports (__main__.DescriptorTests) ... ok
+test_keyboard_led_output (__main__.DescriptorTests) ... ok
+test_keyboard_modifiers_and_key_usage_range (__main__.DescriptorTests) ... ok
+test_mouse_buttons_and_relative_axes (__main__.DescriptorTests) ... ok
+test_parser_rejects_truncated_items (__main__.DescriptorTests) ... ok
+test_safe_names_and_teardown_order (__main__.HelperDryRunTests) ... ok
+test_unsafe_names_are_rejected_before_any_operations (__main__.HelperDryRunTests) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.060s
+
+OK
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.011s
+
+OK
+Wrote 171 packages and 321 legal files to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T/ohmykvm-quality.WJ1zUo/notices
+== Packaging dry-run ==
+== Release build and staged deployment test ==
+   Compiling kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+   Compiling kvm-security v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-security)
+   Compiling kvm-server v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-server)
+    Finished `release` profile [optimized] target(s) in 5.11s
+Install staged. The service is not enabled automatically.
+Install staged. The service is not enabled automatically.
+Upgrade staged. Restart only after healthz and configuration checks pass.
+rolled back to /var/folders/s5/3fsd_g8x1pg_fjzhp6_143r80000gn/T//ohmykvm-deployment.8E1SlX/root/usr/lib/ohmykvm/releases/test-first
+Package files removed. State and logs are retained for review.
+staged deployment test passed
+== Simulator soak (35 seconds) ==
+soak binary sha256=26463b5dd817ab26d256b7b8ea381ea83ec75dcba2b6a55d0147b9c97f5917fa git_head=e0731d5add8a8059505889fccccc04ff482e47f3
+soak sample utc=2026-12-19T14:24:01Z elapsed_seconds=0 cpu_percent=25.0 rss_kib=16304 frame=0 viewers=0 rotations=0
+control probe utc=2026-12-19T14:24:04.268Z cycle=1 reason=heartbeat_timeout release_ms=2498
+control probe utc=2026-12-19T14:24:34.309Z cycle=2 reason=disconnect release_ms=1
+soak sample utc=2026-12-19T14:24:36Z elapsed_seconds=35 cpu_percent=52.7 rss_kib=16688 frame=311 viewers=1 rotations=0
+control soak passed cycles=2
+simulator soak passed seconds=35 samples=33 last_frame=311 rotations=0
+quality gate completed

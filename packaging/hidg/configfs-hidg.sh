@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Configure the versioned keyboard and relative mouse HID functions.
-# This is a stage-8 hardware template. It has only been syntax-tested locally.
+# This is a stage-8 hardware template with software descriptor checks only.
 set -euo pipefail
 
-GADGET_NAME=${OHMYKVM_HID_GADGET:-ohmykvm}
+GADGET_NAME=${OHMYKVM_HID_GADGET-ohmykvm}
 CONFIGFS_ROOT=${OHMYKVM_CONFIGFS_ROOT:-/sys/kernel/config/usb_gadget}
 GADGET_DIR="$CONFIGFS_ROOT/$GADGET_NAME"
 HID_VID=${OHMYKVM_HID_VID:-0x1d6b}
@@ -75,11 +75,11 @@ setup() {
         05 01 09 06 a1 01 05 07 19 e0 29 e7 15 00 25 01 \
         75 01 95 08 81 02 95 01 75 08 81 03 95 05 75 01 \
         05 08 19 01 29 05 91 02 95 01 75 03 91 03 95 06 \
-        75 08 15 00 25 65 05 07 19 00 29 65 81 00 c0
+        75 08 15 00 26 dd 00 05 07 19 00 29 dd 81 00 c0
 
     write_value '2' "$GADGET_DIR/functions/hid.mouse/protocol"
     write_value '1' "$GADGET_DIR/functions/hid.mouse/subclass"
-    write_value '6' "$GADGET_DIR/functions/hid.mouse/report_length"
+    write_value '4' "$GADGET_DIR/functions/hid.mouse/report_length"
     write_descriptor "$GADGET_DIR/functions/hid.mouse/report_desc" \
         05 01 09 02 a1 01 09 01 a1 00 05 09 19 01 29 03 \
         15 00 25 01 95 03 75 01 81 02 95 01 75 05 81 03 \
@@ -107,16 +107,24 @@ teardown() {
         printf '%s\n' 'teardown requires root (use --dry-run to inspect operations)' >&2
         exit 1
     fi
-    if ((DRY_RUN)); then
-        printf '+ teardown %q if it exists\n' "$GADGET_DIR"
+    if ((!DRY_RUN)) && [[ ! -d $GADGET_DIR ]]; then
         return
     fi
-    [[ -d $GADGET_DIR ]] || exit 0
-    [[ ! -e $GADGET_DIR/UDC ]] || write_value '' "$GADGET_DIR/UDC"
-    rm -f "$GADGET_DIR/configs/c.1/hid.keyboard" "$GADGET_DIR/configs/c.1/hid.mouse"
-    rm -rf "$GADGET_DIR/functions/hid.keyboard" "$GADGET_DIR/functions/hid.mouse" \
-        "$GADGET_DIR/configs/c.1/strings" "$GADGET_DIR/configs/c.1" \
-        "$GADGET_DIR/strings" "$GADGET_DIR"
+    if ((DRY_RUN)) || [[ -e $GADGET_DIR/UDC ]]; then
+        write_value '' "$GADGET_DIR/UDC"
+    fi
+    run rm -f "$GADGET_DIR/configs/c.1/hid.keyboard" "$GADGET_DIR/configs/c.1/hid.mouse"
+    local directory
+    # ConfigFS owns attribute files and the default groups. Removing each
+    # user-created directory lets the kernel remove its virtual attributes.
+    for directory in \
+        "$GADGET_DIR/functions/hid.keyboard" "$GADGET_DIR/functions/hid.mouse" \
+        "$GADGET_DIR/configs/c.1/strings/0x409" "$GADGET_DIR/configs/c.1" \
+        "$GADGET_DIR/strings/0x409" "$GADGET_DIR"; do
+        if ((DRY_RUN)) || [[ -d $directory ]]; then
+            run rmdir "$directory"
+        fi
+    done
 }
 
 while (($#)); do
@@ -128,6 +136,10 @@ while (($#)); do
     esac
 done
 : "${ACTION:?missing setup or teardown action}"
+if [[ ! $GADGET_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+    printf '%s\n' 'invalid gadget name (use letters, digits, dots, underscores or hyphens, starting with a letter or digit)' >&2
+    exit 2
+fi
 case $ACTION in
     setup) setup ;;
     teardown) teardown ;;

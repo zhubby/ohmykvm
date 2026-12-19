@@ -119,3 +119,32 @@ footer { padding: 20px 0 32px; color: var(--muted); font-size: 13px; }
 .auth-form [role="alert"] { color: #ffb498; }
 .auth-form #password-help { margin-top: -10px; }
 .auth-form button { min-width: 0; }
+
+.admin-settings { max-width: 1050px; padding-bottom: 36px; }
+.admin-heading { justify-content: space-between; flex-wrap: wrap; }
+.admin-intro, .admin-panel p, .admin-panel small { color: var(--muted); }
+.admin-panel { margin-top: 20px; padding: 24px; }
+.admin-panel h2 { margin-bottom: 14px; }
+.admin-panel h3 { margin: 0 0 14px; font-size: 15px; }
+.admin-panel p { margin: 12px 0; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.admin-panel label { display: grid; gap: 6px; min-width: 0; color: #c5d5da; }
+.admin-panel input, .admin-panel select { width: 100%; min-width: 0; min-height: 42px; border: 1px solid #32424d; border-radius: 7px; padding: 9px 12px; background: #090e14; color: #e8efed; font: inherit; }
+.admin-panel input:focus-visible, .admin-panel select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.admin-panel [role="alert"] { color: #ffb498; }
+.admin-panel .admin-banner { background: #2b241a; border: 1px solid #53412b; color: var(--gold); padding: 12px; border-radius: 7px; }
+.admin-panel .fixed-video { padding: 14px 0; }
+.admin-users { list-style: none; margin: 16px 0; padding: 0; }
+.admin-users li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.admin-users li > div:first-child { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.admin-users span { color: var(--muted); font-size: 12px; }
+.admin-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.admin-user-form { display: grid; gap: 12px; margin-top: 24px; border-top: 1px solid var(--border); padding-top: 20px; }
+.admin-user-form > button { justify-self: start; }
+.delete-confirm { border: 1px solid #a8664c; padding: 14px; border-radius: 7px; }
+@media (max-width: 620px) {
+  .bar { flex-wrap: wrap; padding: 10px 0; }
+  .admin-panel { padding: 16px; }
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .admin-users li { align-items: start; flex-wrap: wrap; }
+}

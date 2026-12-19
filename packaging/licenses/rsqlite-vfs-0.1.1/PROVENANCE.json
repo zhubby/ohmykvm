@@ -1,0 +1,10 @@
+{
+  "ecosystem": "cargo",
+  "name": "rsqlite-vfs",
+  "version": "0.1.1",
+  "upstream_commit": "1bb309784f25c401ddf95131dcde4c4cdad7aee7",
+  "path_in_vcs": "crates/rsqlite-vfs",
+  "source_url": "https://raw.githubusercontent.com/Spxg/sqlite-wasm-rs/1bb309784f25c401ddf95131dcde4c4cdad7aee7/LICENSE",
+  "sha256": "e1c1975c3474cce31722836f101a40ffaf1cc784e4d2f38ce3e77b9712934e78",
+  "reason": "The published crate declares MIT but omits the repository root LICENSE from its archive. This is the root license at its recorded upstream commit."
+}

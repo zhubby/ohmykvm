@@ -50,6 +50,20 @@ pub enum SecurityError {
 pub struct Passwords;
 
 impl Passwords {
+    /// Check an encoded Argon2id record without running password verification.
+    pub fn is_argon2id_hash(encoded: &str) -> bool {
+        let Ok(parsed) = PasswordHash::new(encoded) else {
+            return false;
+        };
+        parsed.algorithm.as_str() == "argon2id"
+            && parsed.salt.is_some()
+            && parsed.hash.is_some()
+            && parsed
+                .version
+                .is_none_or(|version| version == 16 || version == 19)
+            && argon2::Params::try_from(&parsed).is_ok()
+    }
+
     /// Hash a password using a fresh cryptographically random salt.
     pub fn hash(password: impl AsRef<[u8]>) -> Result<String, SecurityError> {
         Argon2::default()
@@ -210,6 +224,9 @@ fn unix_now() -> Result<u64, SecurityError> {
 pub struct StoredSession {
     pub claims: SessionClaims,
     pub role: Role,
+    /// Durable account identity. Legacy snapshots did not include this field.
+    #[serde(default)]
+    pub user_id: Option<String>,
     #[serde(default)]
     pub revoked_at: Option<u64>,
 }
@@ -255,6 +272,7 @@ impl SessionStore {
             StoredSession {
                 claims: claims.clone(),
                 role,
+                user_id: None,
                 revoked_at: None,
             },
         );
@@ -318,6 +336,48 @@ impl SessionStore {
         };
         session.revoked_at.get_or_insert(now);
         true
+    }
+
+    /// Associate a freshly issued record with its authenticated account.
+    pub fn set_user(&mut self, session_id: Uuid, user_id: impl Into<String>) -> bool {
+        let user_id = user_id.into();
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        if user_id.is_empty()
+            || session.revoked_at.is_some()
+            || session
+                .user_id
+                .as_ref()
+                .is_some_and(|existing| existing != &user_id)
+        {
+            return false;
+        }
+        session.user_id = Some(user_id);
+        true
+    }
+
+    /// Revoke every active session attributed to an account.
+    pub fn revoke_user(&mut self, user_id: &str, now: u64) -> Vec<Uuid> {
+        self.revoke_matching(now, |session| session.user_id.as_deref() == Some(user_id))
+    }
+
+    /// Revoke legacy sessions with no account attribution during sensitive
+    /// account changes, when their ownership cannot be established safely.
+    pub fn revoke_unattributed(&mut self, now: u64) -> Vec<Uuid> {
+        self.revoke_matching(now, |session| session.user_id.is_none())
+    }
+
+    fn revoke_matching(&mut self, now: u64, matches: impl Fn(&StoredSession) -> bool) -> Vec<Uuid> {
+        let mut revoked = Vec::new();
+        for (id, session) in &mut self.sessions {
+            if session.revoked_at.is_none() && matches(session) {
+                session.revoked_at = Some(now);
+                revoked.push(*id);
+            }
+        }
+        revoked.sort_unstable();
+        revoked
     }
 
     /// Remove expired records and return the number removed.
@@ -654,6 +714,83 @@ mod tests {
         ));
         assert_eq!(store.purge_expired(160), 1);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn account_attribution_revokes_only_selected_sessions_and_persists() {
+        let signer = SessionSigner::new([9_u8; 32], Duration::from_secs(60)).unwrap();
+        let mut store = SessionStore::default();
+        let (first_token, first) = store.issue_at(&signer, Role::Operator, 100).unwrap();
+        let (second_token, second) = store.issue_at(&signer, Role::Viewer, 100).unwrap();
+        let (legacy_token, legacy) = store.issue_at(&signer, Role::Admin, 100).unwrap();
+        assert!(store.set_user(first.session_id, "first"));
+        assert!(store.set_user(first.session_id, "first"));
+        assert!(!store.set_user(first.session_id, "second"));
+        assert!(store.set_user(second.session_id, "second"));
+        assert!(!store.set_user(Uuid::new_v4(), "missing"));
+        assert!(!store.set_user(legacy.session_id, ""));
+        assert_eq!(store.revoke_user("first", 101), vec![first.session_id]);
+        assert!(store.revoke_user("first", 102).is_empty());
+        assert!(!store.set_user(first.session_id, "first"));
+        let mut restored = SessionStore::from_snapshot(&store.snapshot().unwrap()).unwrap();
+        assert!(matches!(
+            restored.validate_at(&signer, &first_token, 102),
+            Err(SessionStoreError::Revoked)
+        ));
+        assert_eq!(
+            restored
+                .validate_at(&signer, &second_token, 102)
+                .unwrap()
+                .user_id
+                .as_deref(),
+            Some("second")
+        );
+        assert!(restored.validate_at(&signer, &legacy_token, 102).is_ok());
+        assert_eq!(restored.revoke_unattributed(103), vec![legacy.session_id]);
+        assert!(restored.revoke_unattributed(104).is_empty());
+        assert!(matches!(
+            restored.validate_at(&signer, &legacy_token, 104),
+            Err(SessionStoreError::Revoked)
+        ));
+    }
+
+    #[test]
+    fn snapshots_without_user_id_remain_readable_and_can_be_revoked() {
+        let signer = SessionSigner::new([8_u8; 32], Duration::from_secs(60)).unwrap();
+        let mut store = SessionStore::default();
+        let (token, claims) = store.issue_at(&signer, Role::Admin, 100).unwrap();
+        let mut document: serde_json::Value =
+            serde_json::from_str(&store.snapshot().unwrap()).unwrap();
+        document["sessions"][claims.session_id.to_string()]
+            .as_object_mut()
+            .unwrap()
+            .remove("user_id");
+        let mut legacy =
+            SessionStore::from_snapshot(&serde_json::to_string(&document).unwrap()).unwrap();
+        assert!(
+            legacy
+                .validate_at(&signer, &token, 101)
+                .unwrap()
+                .user_id
+                .is_none()
+        );
+        assert_eq!(legacy.revoke_unattributed(102), vec![claims.session_id]);
+        assert!(matches!(
+            legacy.validate_at(&signer, &token, 103),
+            Err(SessionStoreError::Revoked)
+        ));
+    }
+
+    #[test]
+    fn encoded_argon2id_validation_rejects_other_algorithms_and_incomplete_records() {
+        let hash = Passwords::hash("validation test password").unwrap();
+        assert!(Passwords::is_argon2id_hash(&hash));
+        assert!(!Passwords::is_argon2id_hash(
+            &hash.replace("argon2id", "argon2i")
+        ));
+        assert!(!Passwords::is_argon2id_hash(&hash.replace("v=19", "v=99")));
+        assert!(!Passwords::is_argon2id_hash("$argon2id$"));
+        assert!(!Passwords::is_argon2id_hash("plain password"));
     }
 
     #[test]

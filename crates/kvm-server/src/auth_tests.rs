@@ -483,3 +483,237 @@ async fn video_connections_are_bounded_and_dropping_a_response_returns_its_slot(
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn admin_configuration_users_revocation_and_restart_are_enforced() {
+    let path = std::env::temp_dir().join(format!("ohmykvm-admin-{}.sqlite3", Uuid::new_v4()));
+    let state = state_with_database(false, KEY, storage::Database::open(&path).unwrap()).unwrap();
+    let app = router(state.clone());
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/v1/auth/setup",
+            credentials(PASSWORD),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/v1/auth/login",
+            credentials(PASSWORD),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (admin_cookie, admin_csrf) = cookies(&response);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/api/v1/configuration",
+            json!({}),
+            Some(&admin_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let configuration: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let mut candidate = configuration["configuration"].clone();
+    candidate["session_lifetime_seconds"] = json!(600);
+    candidate["max_video_viewers"] = json!(2);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PUT",
+            "/api/v1/configuration",
+            candidate.clone(),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(saved["configuration"]["revision"], 2);
+    assert_eq!(saved["restart_required"], true);
+    assert_eq!(state.video_slots.available_permits(), 8);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PUT",
+            "/api/v1/configuration",
+            candidate,
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/v1/users",
+            json!({"username":"viewer","password":PASSWORD,"role":"viewer"}),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let viewer: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(viewer.get("password_hash").is_none());
+    let viewer_path = format!("/api/v1/users/{}", viewer["id"].as_str().unwrap());
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/v1/auth/login",
+            json!({"username":"viewer","password":PASSWORD}),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (viewer_cookie, viewer_csrf) = cookies(&response);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/api/v1/users",
+            json!({}),
+            Some(&viewer_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PUT",
+            "/api/v1/configuration",
+            saved["configuration"].clone(),
+            Some(&viewer_cookie),
+            Some(&viewer_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/video/stream.mjpeg",
+            json!({}),
+            Some(&viewer_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let video = response.into_body();
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PUT",
+            &viewer_path,
+            json!({"role":"operator"}),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), video.collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/api/v1/me",
+            json!({}),
+            Some(&viewer_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            &viewer_path,
+            json!({}),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/api/v1/users",
+            json!({}),
+            Some(&admin_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    let users: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let admin_path = format!(
+        "/api/v1/users/{}",
+        users["users"][0]["id"].as_str().unwrap()
+    );
+    let response = app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            &admin_path,
+            json!({}),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let restarted =
+        state_with_database(false, KEY, storage::Database::open(&path).unwrap()).unwrap();
+    assert_eq!(restarted.configuration.revision, 2);
+    assert_eq!(restarted.video_slots.available_permits(), 2);
+    assert_eq!(restarted.configuration.session_lifetime_seconds, 600);
+    let response = router(restarted)
+        .oneshot(request(
+            "GET",
+            "/api/v1/me",
+            json!({}),
+            Some(&viewer_cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    drop(app);
+    drop(state);
+    std::fs::remove_file(path).unwrap();
+}

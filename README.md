@@ -74,3 +74,8 @@ DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=dev packaging/s
 DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=next packaging/scripts/upgrade.sh
 # 真实 ConfigFS setup 只在阶段 8、确认 UDC 与 VBUS 隔离后执行
 ```
+
+## 许可证
+
+项目采用 [Apache-2.0](LICENSE)。第三方依赖保留各自授权，发布包附带原始授权文件及来源清单，
+详见[第三方授权说明](docs/THIRD_PARTY.md)。管理员设置页支持配置快照和用户管理，配置重启后生效。

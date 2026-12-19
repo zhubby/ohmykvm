@@ -1,0 +1,648 @@
+//! Capture contracts and a finite/nonblocking JPEG reader used by offline tests.
+//! Device discovery reports filesystem metadata only. It cannot establish V4L2
+//! formats or a signal. A blocking `Read` must never be used on a deadline thread.
+use crate::{AgentError, CaptureMetrics};
+use kvm_protocol::{Capability, DeviceState, VideoCapability, VideoMode};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DEVICE_NAME_BYTES: u64 = 4096;
+
+pub struct CapturedFrame {
+    pub jpeg: Vec<u8>,
+    pub sequence: u64,
+    pub captured_at: Instant,
+}
+
+pub trait CaptureBackend {
+    fn mode(&self) -> &VideoMode;
+    fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError>;
+    fn metrics(&self) -> &CaptureMetrics;
+    fn capability(&self) -> Capability<VideoCapability>;
+}
+
+pub fn select_mode(
+    requested: &VideoMode,
+    supported: &[VideoMode],
+) -> Result<VideoMode, AgentError> {
+    if requested.pixel_format != "MJPG"
+        || requested.width == 0
+        || requested.height == 0
+        || requested.fps == 0
+        || requested.fps > 240
+        || !supported.contains(requested)
+    {
+        return Err(AgentError::InvalidConfiguration(
+            "unsupported_capture_mode".into(),
+        ));
+    }
+    Ok(requested.clone())
+}
+
+/// `poll_frame` performs at most one bounded read. Inject a finite file or a
+/// nonblocking device/pipe. The supplied Instant and the deadline use one clock.
+/// A read that blocks cannot be interrupted by this synchronous abstraction.
+pub struct JpegReader<R> {
+    reader: R,
+    mode: VideoMode,
+    buffer: Vec<u8>,
+    max_bytes: usize,
+    timeout: Duration,
+    origin: Instant,
+    pending_since: Instant,
+    last_poll: Instant,
+    metrics: CaptureMetrics,
+    state: DeviceState,
+    reason: Option<String>,
+    online: bool,
+}
+
+impl<R: Read> JpegReader<R> {
+    pub fn new(
+        reader: R,
+        mode: VideoMode,
+        supported: &[VideoMode],
+        max_bytes: usize,
+        timeout: Duration,
+        now: Instant,
+    ) -> Result<Self, AgentError> {
+        let mode = select_mode(&mode, supported)?;
+        if !(64..=MAX_JPEG_BYTES).contains(&max_bytes)
+            || timeout.is_zero()
+            || timeout > Duration::from_secs(30)
+        {
+            return Err(AgentError::InvalidConfiguration(
+                "invalid_capture_limits".into(),
+            ));
+        }
+        Ok(Self {
+            reader,
+            mode,
+            buffer: Vec::new(),
+            max_bytes,
+            timeout,
+            origin: now,
+            pending_since: now,
+            last_poll: now,
+            metrics: CaptureMetrics::default(),
+            state: DeviceState::Unknown,
+            reason: Some("waiting_for_frame".into()),
+            online: true,
+        })
+    }
+
+    /// Replace the transport and discard all buffered old bytes. Metrics remain
+    /// cumulative, while capability returns to unknown until a fresh frame.
+    pub fn reconnect(&mut self, reader: R, now: Instant) {
+        self.reader = reader;
+        self.buffer.clear();
+        self.pending_since = now;
+        self.last_poll = now;
+        self.state = DeviceState::Unknown;
+        self.reason = Some("waiting_for_frame".into());
+        self.online = true;
+    }
+
+    fn fail(&mut self, reason: &str, offline: bool) -> AgentError {
+        self.buffer.clear();
+        self.online = false;
+        self.state = if offline {
+            DeviceState::Offline
+        } else {
+            DeviceState::Degraded
+        };
+        self.reason = Some(reason.into());
+        self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
+        if offline {
+            AgentError::Offline
+        } else {
+            AgentError::Fault(reason.into())
+        }
+    }
+
+    fn take_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
+        let length = match jpeg_length(&self.buffer, &self.mode) {
+            Ok(Some(length)) => length,
+            Ok(None) => return Ok(None),
+            Err(reason) => return Err(self.fail(reason, false)),
+        };
+        let remainder = self.buffer.split_off(length);
+        let jpeg = std::mem::replace(&mut self.buffer, remainder);
+        self.pending_since = now;
+        self.metrics.frames = self.metrics.frames.saturating_add(1);
+        self.metrics.last_frame_at_ms = Some(
+            now.saturating_duration_since(self.origin)
+                .as_millis()
+                .min(u64::MAX as u128) as u64,
+        );
+        self.state = DeviceState::Available;
+        self.reason = None;
+        Ok(Some(CapturedFrame {
+            jpeg,
+            sequence: self.metrics.frames,
+            captured_at: now,
+        }))
+    }
+}
+
+impl<R: Read> CaptureBackend for JpegReader<R> {
+    fn mode(&self) -> &VideoMode {
+        &self.mode
+    }
+    fn metrics(&self) -> &CaptureMetrics {
+        &self.metrics
+    }
+    fn capability(&self) -> Capability<VideoCapability> {
+        if self.state == DeviceState::Available {
+            Capability::available(VideoCapability {
+                transport: "jpeg_reader".into(),
+                modes: vec![self.mode.clone()],
+            })
+        } else {
+            Capability::unavailable(self.state, self.reason.as_deref().unwrap_or("unknown"))
+        }
+    }
+    fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
+        if !self.online {
+            return Err(AgentError::Offline);
+        }
+        if now.checked_duration_since(self.last_poll).is_none() {
+            return Err(self.fail("capture_clock_reversed", false));
+        }
+        self.last_poll = now;
+        if now.duration_since(self.pending_since) >= self.timeout {
+            return Err(self.fail("frame_timeout", false));
+        }
+        if let Some(frame) = self.take_frame(now)? {
+            return Ok(Some(frame));
+        }
+        let mut bytes = [0u8; 16 * 1024];
+        let capacity = bytes.len().min(self.max_bytes - self.buffer.len());
+        if capacity == 0 {
+            return Err(self.fail("frame_too_large", false));
+        }
+        match self.reader.read(&mut bytes[..capacity]) {
+            Ok(0) => {
+                let truncated = !self.buffer.is_empty();
+                Err(self.fail(
+                    if truncated {
+                        "truncated_jpeg"
+                    } else {
+                        "capture_offline"
+                    },
+                    !truncated,
+                ))
+            }
+            Ok(count) => {
+                self.buffer.extend_from_slice(&bytes[..count]);
+                let frame = self.take_frame(now)?;
+                if frame.is_none() && self.buffer.len() == self.max_bytes {
+                    return Err(self.fail("frame_too_large", false));
+                }
+                Ok(frame)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(_) => Err(self.fail("capture_read_failed", true)),
+        }
+    }
+}
+
+/// Parse JPEG boundaries while honoring segment lengths and byte stuffing.
+/// Embedded marker bytes inside APP/COM metadata cannot terminate a frame.
+/// This validates framing and declared dimensions without decoding pixels.
+fn jpeg_length(bytes: &[u8], mode: &VideoMode) -> Result<Option<usize>, &'static str> {
+    if bytes.len() < 2 {
+        return Ok(None);
+    }
+    if bytes[..2] != [0xff, 0xd8] {
+        return Err("invalid_jpeg");
+    }
+    let mut offset = 2;
+    let mut entropy = false;
+    let mut dimensions = false;
+    let mut scan = false;
+    loop {
+        if offset >= bytes.len() {
+            return Ok(None);
+        }
+        if entropy && bytes[offset] != 0xff {
+            offset += 1;
+            continue;
+        }
+        if bytes[offset] != 0xff {
+            return Err("invalid_jpeg");
+        }
+        while offset < bytes.len() && bytes[offset] == 0xff {
+            offset += 1;
+        }
+        if offset >= bytes.len() {
+            return Ok(None);
+        }
+        let marker = bytes[offset];
+        offset += 1;
+        if entropy && (marker == 0 || (0xd0..=0xd7).contains(&marker)) {
+            continue;
+        }
+        if marker == 0xd9 {
+            return if dimensions && scan {
+                Ok(Some(offset))
+            } else {
+                Err("invalid_jpeg")
+            };
+        }
+        if matches!(marker, 0 | 0xd8 | 0xd0..=0xd7) {
+            return Err("invalid_jpeg");
+        }
+        if marker == 1 {
+            continue;
+        }
+        if offset + 2 > bytes.len() {
+            return Ok(None);
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[offset], bytes[offset + 1]]));
+        if length < 2 {
+            return Err("invalid_jpeg");
+        }
+        if offset + length > bytes.len() {
+            return Ok(None);
+        }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            if length < 8 {
+                return Err("invalid_jpeg");
+            }
+            let height = u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]);
+            let width = u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]);
+            if (width, height) != (mode.width, mode.height) {
+                return Err("frame_mode_mismatch");
+            }
+            dimensions = true;
+        }
+        entropy = marker == 0xda;
+        scan |= entropy;
+        offset += length;
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CaptureDevice {
+    pub node: PathBuf,
+    pub stable_ids: Vec<PathBuf>,
+    pub name: Option<String>,
+}
+
+/// Discover metadata under injectable roots without opening capture devices.
+/// Actual supported modes must be queried by the Linux V4L2 backend.
+pub fn discover(dev_root: &Path, sys_video_root: &Path) -> io::Result<Vec<CaptureDevice>> {
+    let root = fs::canonicalize(dev_root)?;
+    // The by-id directory can itself be a symlink. Its contents are trusted
+    // only when the resolved directory remains under the injected device root.
+    let by_id = fs::canonicalize(root.join("v4l/by-id"))
+        .ok()
+        .filter(|directory| directory.starts_with(&root));
+    let mut devices = Vec::new();
+    for entry in fs::read_dir(sys_video_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.strip_prefix("video").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            continue;
+        }
+        let path = root.join(name.as_ref());
+        let Ok(node) = fs::canonicalize(path) else {
+            continue;
+        };
+        if !node.starts_with(&root) {
+            continue;
+        }
+        let mut stable_ids = Vec::new();
+        if let Some(ids) = by_id
+            .as_ref()
+            .and_then(|directory| fs::read_dir(directory).ok())
+        {
+            for id in ids {
+                let id = id?;
+                if fs::canonicalize(id.path()).is_ok_and(|target| target == node) {
+                    stable_ids.push(id.path());
+                }
+            }
+        }
+        stable_ids.sort();
+        let label = read_device_name(&entry.path().join("name"));
+        devices.push(CaptureDevice {
+            node,
+            stable_ids,
+            name: label,
+        });
+    }
+    devices.sort_by(|one, two| one.node.cmp(&two.node));
+    Ok(devices)
+}
+
+fn read_device_name(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_DEVICE_NAME_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_DEVICE_NAME_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .map(|name| name.trim().to_owned())
+}
+
+pub fn select_device(
+    devices: &[CaptureDevice],
+    stable_id: &Path,
+) -> Result<CaptureDevice, AgentError> {
+    if !stable_id.is_absolute() {
+        return Err(AgentError::InvalidConfiguration(
+            "absolute_by_id_required".into(),
+        ));
+    }
+    let parent = stable_id
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok());
+    let normalized = parent
+        .zip(stable_id.file_name())
+        .map(|(parent, name)| parent.join(name))
+        .ok_or(AgentError::Offline)?;
+    devices
+        .iter()
+        .find(|device| device.stable_ids.iter().any(|id| id == &normalized))
+        .cloned()
+        .ok_or(AgentError::Offline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::Cursor,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(1);
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "ohmykvm-capture-{}-{}",
+                std::process::id(),
+                NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn mode() -> VideoMode {
+        VideoMode {
+            pixel_format: "MJPG".into(),
+            width: 2,
+            height: 2,
+            fps: 10,
+        }
+    }
+    fn jpeg() -> Vec<u8> {
+        vec![
+            0xff, 0xd8, 0xff, 0xe1, 0, 6, 0xff, 0xd9, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 2, 1, 1,
+            0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 1, 0xff, 0, 2, 0xff, 0xd9,
+        ]
+    }
+    fn reader<R: Read>(r: R, now: Instant) -> JpegReader<R> {
+        JpegReader::new(r, mode(), &[mode()], 1024, Duration::from_secs(1), now).unwrap()
+    }
+    struct Partial(Cursor<Vec<u8>>);
+    impl Read for Partial {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.read(&mut bytes[..1])
+        }
+    }
+    struct Waiting;
+    impl Read for Waiting {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+    #[test]
+    fn partial_reads_preserve_segments_and_do_not_terminate_at_embedded_eoi() {
+        let now = Instant::now();
+        let data = jpeg();
+        let mut capture = reader(Partial(Cursor::new(data.clone())), now);
+        assert_eq!(capture.capability().state, DeviceState::Unknown);
+        for _ in 1..data.len() {
+            assert!(capture.poll_frame(now).unwrap().is_none());
+        }
+        assert_eq!(capture.poll_frame(now).unwrap().unwrap().jpeg, data);
+        assert_eq!(capture.metrics().frames, 1);
+        assert_eq!(capture.capability().state, DeviceState::Available);
+        assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
+    }
+    #[test]
+    fn timeout_and_reconnect_discard_old_frame_and_keep_cumulative_metrics() {
+        let now = Instant::now();
+        let mut capture = reader(Waiting, now);
+        assert!(capture.poll_frame(now).unwrap().is_none());
+        assert_eq!(
+            capture.poll_frame(now + Duration::from_secs(1)).err(),
+            Some(AgentError::Fault("frame_timeout".into()))
+        );
+        assert_eq!(capture.capability().state, DeviceState::Degraded);
+        let mut capture = reader(Cursor::new(jpeg()[..15].to_vec()), now);
+        assert!(capture.poll_frame(now).unwrap().is_none());
+        capture.reconnect(Cursor::new(jpeg()), now);
+        assert!(capture.poll_frame(now).unwrap().is_some());
+        assert_eq!(capture.metrics().frames, 1);
+    }
+
+    #[test]
+    fn clock_reversal_between_partial_polls_disables_capture() {
+        let now = Instant::now();
+        let mut capture = reader(Waiting, now);
+        assert!(
+            capture
+                .poll_frame(now + Duration::from_millis(900))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            capture.poll_frame(now + Duration::from_millis(800)).err(),
+            Some(AgentError::Fault("capture_clock_reversed".into()))
+        );
+        assert_eq!(capture.metrics().dropped_frames, 1);
+        assert_eq!(capture.capability().state, DeviceState::Degraded);
+    }
+
+    #[test]
+    fn concatenated_frames_are_delivered_once_and_finite_files_are_supported() {
+        let root = TempRoot::new();
+        let path = root.0.join("frames.mjpg");
+        let one = jpeg();
+        fs::write(&path, [one.as_slice(), one.as_slice()].concat()).unwrap();
+        let now = Instant::now();
+        let mut capture = reader(fs::File::open(path).unwrap(), now);
+        for sequence in 1..=2 {
+            let frame = capture.poll_frame(now).unwrap().unwrap();
+            assert_eq!(frame.sequence, sequence);
+            assert_eq!(frame.jpeg, one);
+        }
+        assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
+        assert_eq!(capture.metrics().frames, 2);
+        assert_eq!(capture.metrics().last_frame_at_ms, Some(0));
+        assert_eq!(capture.capability().state, DeviceState::Offline);
+    }
+
+    #[test]
+    fn capture_limits_and_unadvertised_modes_are_rejected() {
+        let now = Instant::now();
+        for max in [0, 63, MAX_JPEG_BYTES + 1] {
+            assert!(
+                JpegReader::new(Waiting, mode(), &[mode()], max, Duration::from_secs(1), now)
+                    .is_err()
+            );
+        }
+        for duration in [Duration::ZERO, Duration::from_secs(31)] {
+            assert!(JpegReader::new(Waiting, mode(), &[mode()], 1024, duration, now).is_err());
+        }
+        for candidate in [
+            VideoMode {
+                pixel_format: "YUYV".into(),
+                ..mode()
+            },
+            VideoMode { width: 0, ..mode() },
+            VideoMode {
+                height: 0,
+                ..mode()
+            },
+            VideoMode { fps: 0, ..mode() },
+            VideoMode { fps: 241, ..mode() },
+        ] {
+            assert!(select_mode(&candidate, std::slice::from_ref(&candidate)).is_err());
+        }
+        assert!(select_mode(&mode(), &[]).is_err());
+    }
+    #[test]
+    fn truncated_oversized_invalid_and_mismatched_frames_disable_until_reconnect() {
+        let now = Instant::now();
+        let mut capture = reader(Cursor::new(jpeg()[..15].to_vec()), now);
+        capture.poll_frame(now).unwrap();
+        assert_eq!(
+            capture.poll_frame(now).err(),
+            Some(AgentError::Fault("truncated_jpeg".into()))
+        );
+        let mut data = vec![0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff];
+        data.resize(1025, 0);
+        let mut capture = reader(Cursor::new(data), now);
+        assert_eq!(
+            capture.poll_frame(now).err(),
+            Some(AgentError::Fault("frame_too_large".into()))
+        );
+        let mut data = jpeg();
+        data[16] = 3;
+        let mut capture = reader(Cursor::new(data), now);
+        assert_eq!(
+            capture.poll_frame(now).err(),
+            Some(AgentError::Fault("frame_mode_mismatch".into()))
+        );
+        assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
+        assert!(select_mode(&VideoMode { fps: 30, ..mode() }, &[mode()]).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stable_discovery_ignores_escaped_nodes_and_handles_missing_metadata() {
+        use std::os::unix::fs::symlink;
+        let root = TempRoot::new();
+        let dev = root.0.join("dev");
+        let sys = root.0.join("sys");
+        fs::create_dir_all(dev.join("v4l/by-id")).unwrap();
+        for name in ["video0", "video1", "video2"] {
+            fs::create_dir_all(sys.join(name)).unwrap();
+        }
+        fs::write(dev.join("video0"), []).unwrap();
+        fs::write(root.0.join("outside"), []).unwrap();
+        symlink(root.0.join("outside"), dev.join("video1")).unwrap();
+        let id = dev.join("v4l/by-id/usb-fixture-video-index0");
+        symlink("../../video0", &id).unwrap();
+        let devices = discover(&dev, &sys).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            select_device(&devices, &id).unwrap().node,
+            fs::canonicalize(dev.join("video0")).unwrap()
+        );
+        assert_eq!(devices[0].name, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_rejects_escaped_alias_directories_and_bounds_names() {
+        use std::os::unix::fs::symlink;
+        let root = TempRoot::new();
+        let dev = root.0.join("dev");
+        let sys = root.0.join("sys");
+        let outside = root.0.join("outside");
+        fs::create_dir_all(dev.join("v4l")).unwrap();
+        fs::create_dir_all(sys.join("video0")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(dev.join("video0"), []).unwrap();
+        fs::write(sys.join("video0/name"), vec![b'A'; 4097]).unwrap();
+        symlink(&outside, dev.join("v4l/by-id")).unwrap();
+        symlink(dev.join("video0"), outside.join("usb-escape")).unwrap();
+        let devices = discover(&dev, &sys).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].stable_ids.is_empty());
+        assert_eq!(devices[0].name, None);
+        assert!(select_device(&devices, &outside.join("usb-escape")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_reenumeration_keeps_identity_and_removes_offline_nodes() {
+        use std::os::unix::fs::symlink;
+        let root = TempRoot::new();
+        let dev = root.0.join("dev");
+        let sys = root.0.join("sys");
+        fs::create_dir_all(dev.join("v4l/by-id")).unwrap();
+        fs::create_dir_all(sys.join("video0")).unwrap();
+        fs::write(dev.join("video0"), []).unwrap();
+        fs::write(sys.join("video0/name"), "fixture capture\n").unwrap();
+        let stable_id = dev.join("v4l/by-id/usb-fixture-video-index0");
+        symlink("../../video0", &stable_id).unwrap();
+        let devices = discover(&dev, &sys).unwrap();
+        assert_eq!(devices[0].name.as_deref(), Some("fixture capture"));
+        assert!(select_device(&devices, Path::new("usb-fixture-video-index0")).is_err());
+        fs::remove_file(dev.join("video0")).unwrap();
+        assert!(discover(&dev, &sys).unwrap().is_empty());
+        fs::create_dir_all(sys.join("video7")).unwrap();
+        fs::write(dev.join("video7"), []).unwrap();
+        fs::remove_file(&stable_id).unwrap();
+        symlink("../../video7", &stable_id).unwrap();
+        assert_eq!(
+            select_device(&discover(&dev, &sys).unwrap(), &stable_id)
+                .unwrap()
+                .node,
+            fs::canonicalize(dev.join("video7")).unwrap()
+        );
+    }
+}
