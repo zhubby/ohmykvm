@@ -241,6 +241,13 @@ RELEASE=bin WEB_DIST=web NOTICES_DIR=third-party-notices VERSION=development \
 
 完整门禁同时从生成的归档解压并执行临时根目录安装、升级、回滚和卸载，避免只验证源码树。
 GitHub Actions 为 Ubuntu 与 macOS 分别保留平台归档和校验输出，aarch64 设备代理另做交叉编译。
+Linux ARM64 还执行原生完整门禁。长时模拟默认使用 Cargo 开发构建，验证归档内的优化二进制时
+可使用 `--binary` 指定解压后的绝对路径。脚本复制并记录二进制摘要，打包者另行核对它与归档清单相符。
+
+```sh
+OHMYKVM_SOAK_LISTEN=127.0.0.1:18882 packaging/scripts/soak-simulator.sh \
+  --seconds 28800 --binary /absolute/staging/ohmykvm/bin/kvm-server
+```
 
 ## 只读存储故障演练
 

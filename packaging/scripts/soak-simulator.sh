@@ -9,11 +9,13 @@ ADDRESS=${OHMYKVM_SOAK_LISTEN:-127.0.0.1:18878}
 KEY=${OHMYKVM_SESSION_KEY:-soak-test-session-key-0123456789}
 ROTATE_SECONDS=${OHMYKVM_SOAK_ROTATE_SECONDS:-3600}
 SAMPLE_SECONDS=${OHMYKVM_SOAK_SAMPLE_SECONDS:-60}
+EXTERNAL_BINARY=''
 
-usage() { printf 'usage: %s [--seconds N]\n' "$0"; }
+usage() { printf 'usage: %s [--seconds N] [--binary /absolute/path/to/kvm-server]\n' "$0"; }
 while (($#)); do
     case $1 in
         --seconds) (($# >= 2)) || { usage >&2; exit 2; }; SECONDS_TO_RUN=$2; shift 2 ;;
+        --binary) (($# >= 2)) || { usage >&2; exit 2; }; EXTERNAL_BINARY=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -92,6 +94,14 @@ sample_soak_metrics() {
 
 cd "$ROOT"
 # Launch the actual binary so CPU/RSS refer to the server rather than Cargo.
+if [[ -n $EXTERNAL_BINARY ]]; then
+    [[ $EXTERNAL_BINARY == /* && -f $EXTERNAL_BINARY && ! -L $EXTERNAL_BINARY && -x $EXTERNAL_BINARY ]] || {
+        printf 'external binary must be an absolute executable regular file without a symlink\n' >&2
+        exit 2
+    }
+    server_binary=$EXTERNAL_BINARY
+    binary_source=external
+else
 cargo build --quiet --locked -p kvm-server --message-format=json >"$stage/build.jsonl"
 server_binary=$(python3 - "$stage/build.jsonl" <<'PY'
 import json
@@ -107,10 +117,13 @@ if not executable:
 print(executable)
 PY
 )
+    binary_source=cargo-dev
+fi
 cp "$server_binary" "$stage/kvm-server"
 server_binary="$stage/kvm-server"
 printf 'soak binary sha256=%s git_head=%s\n' "$(shasum -a 256 "$server_binary" | cut -d ' ' -f1)" "$(git rev-parse HEAD)"
 printf 'soak source_dirty=%s device_mode=simulator platform=%s\n' "$(test -z "$(git status --porcelain)" && printf false || printf true)" "$(uname -sm)"
+printf 'soak binary_source=%s\n' "$binary_source"
 OHMYKVM_DEVICE_MODE=simulator OHMYKVM_LISTEN="$ADDRESS" OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY="$KEY" \
     "$server_binary" >"$log" 2>&1 &
 server_pid=$!
