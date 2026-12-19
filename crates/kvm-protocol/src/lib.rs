@@ -104,6 +104,7 @@ pub enum ErrorCode {
     InvalidButton,
     RateLimited,
     DeviceOffline,
+    HidUnavailable,
     Unknown,
 }
 

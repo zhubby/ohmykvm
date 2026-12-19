@@ -332,6 +332,59 @@ async fn failed_logout_is_retryable_and_cannot_restore_access_after_audit_failur
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn read_only_storage_keeps_watchdog_independent_and_recovers_after_fault() {
+    let state = new_state(true, KEY).unwrap();
+    let app = router(state.clone());
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/v1/auth/login", json!({}), None, None))
+        .await
+        .unwrap();
+    let (cookie, _) = cookies(&response);
+    let mut control = state.control.lock().await;
+    let session = control.login(None);
+    let (connection, mut expired) = control.connect(session).unwrap();
+    let lease = control.acquire(session, connection).unwrap();
+    let reply = control.input(connection, &json!({"version":1,"type":"key_down","seq":1,"request_id":"readonly-test","sent_at":0,"lease_id":lease,"payload":{"usage":4}}).to_string());
+    assert_eq!(reply["type"], "input_ack");
+    drop(control);
+    state.auth.lock().await.database.set_query_only(true);
+    let watchdog = tokio::spawn(watch_deadlines(state.control.clone()));
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/v1/auth/login", json!({}), None, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/api/v1/status",
+            json!({}),
+            Some(&cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    timeout(Duration::from_secs(3), expired.changed())
+        .await
+        .expect("read-only storage delayed release")
+        .unwrap();
+    let (hid, active) = state.control.lock().await.status();
+    assert!(!active);
+    assert_eq!(hid["keys_down"], 0);
+    state.auth.lock().await.database.set_query_only(false);
+    let response = app
+        .oneshot(request("POST", "/api/v1/auth/login", json!({}), None, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    watchdog.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn sqlite_lock_wait_does_not_delay_the_control_watchdog() {
     let path = std::env::temp_dir().join(format!("ohmykvm-lock-{}.sqlite3", Uuid::new_v4()));
     let state = state_with_database(true, KEY, storage::Database::open(&path).unwrap()).unwrap();

@@ -312,7 +312,10 @@ pub fn discover(dev_root: &Path, sys_video_root: &Path) -> io::Result<Vec<Captur
         .ok()
         .filter(|directory| directory.starts_with(&root));
     let mut devices = Vec::new();
-    for entry in fs::read_dir(sys_video_root)? {
+    for (index, entry) in fs::read_dir(sys_video_root)?.take(257).enumerate() {
+        if index >= 256 {
+            return Err(io::Error::other("too many capture devices"));
+        }
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -333,7 +336,10 @@ pub fn discover(dev_root: &Path, sys_video_root: &Path) -> io::Result<Vec<Captur
             .as_ref()
             .and_then(|directory| fs::read_dir(directory).ok())
         {
-            for id in ids {
+            for (index, id) in ids.take(257).enumerate() {
+                if index >= 256 {
+                    return Err(io::Error::other("too many stable device aliases"));
+                }
                 let id = id?;
                 if fs::canonicalize(id.path()).is_ok_and(|target| target == node) {
                     stable_ids.push(id.path());
@@ -354,9 +360,21 @@ pub fn discover(dev_root: &Path, sys_video_root: &Path) -> io::Result<Vec<Captur
 
 fn read_device_name(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_DEVICE_NAME_BYTES + 1)
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    file.take(MAX_DEVICE_NAME_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     if bytes.len() as u64 > MAX_DEVICE_NAME_BYTES {

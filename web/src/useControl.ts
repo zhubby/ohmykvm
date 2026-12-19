@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 type Status = {
-  video: { seq: number; width: number; height: number; fps: number; viewers: number }
+  mode?: string
+  video: { seq: number; width: number; height: number; fps: number; viewers: number; state?: string; reason?: string }
   hid: { keys_down: number; buttons_down: number; reports: number }
   lease: { active: boolean; ttl_ms: number }
 }
@@ -121,7 +122,7 @@ export function useControl(onSessionEnd: () => void) {
         }
         if (!lease.current || msg.lease_id !== lease.current.id) return
         if (msg.type === 'pong') setRtt(Math.max(0, Date.now() - msg.sent_at))
-        if (msg.type === 'lease_expired' || ['lease_invalid', 'no_lease'].includes(msg.error)) {
+        if (msg.type === 'lease_expired' || ['lease_invalid', 'no_lease', 'hid_unavailable'].includes(msg.error)) {
           clear()
           setNotice('控制权已失效，键鼠已释放')
         } else if (msg.type === 'input_error') {

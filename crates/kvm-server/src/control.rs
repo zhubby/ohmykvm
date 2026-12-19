@@ -1,5 +1,5 @@
 //! The simulator's reports, lease and connection registry change atomically.
-//! No network I/O is performed while the caller holds the control lock.
+//! Hardware calls use bounded local IPC. Call mutating operations from a blocking worker.
 use crate::hid::Hid;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,6 +7,8 @@ use std::{collections::HashMap, time::Duration};
 use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
+const MAX_CONTROL_DURATION: Duration = Duration::from_secs(60 * 60);
+const INPUT_IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 pub const LEASE_TTL: Duration = Duration::from_millis(2500);
 #[cfg(test)]
 const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
@@ -17,6 +19,12 @@ pub struct Control {
     connections: HashMap<Uuid, Connection>,
     lease: Option<Lease>,
     hid: Hid,
+    hardware: bool,
+    hid_socket: Option<std::path::PathBuf>,
+    client: Option<kvm_agent::hid_client::HidClient>,
+    generation: u64,
+    device_sequence: u64,
+    last_device_failure: Option<Instant>,
 }
 
 struct Session {
@@ -35,9 +43,13 @@ struct Lease {
     owner: Uuid,
     deadline: Instant,
     last_seq: u64,
+    generation: u64,
+    absolute_deadline: Instant,
+    idle_deadline: Instant,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Input<'a> {
     version: u8,
     #[serde(rename = "type")]
@@ -50,6 +62,63 @@ struct Input<'a> {
 }
 
 impl Control {
+    pub fn hardware(path: Option<std::path::PathBuf>) -> Self {
+        Self {
+            hardware: true,
+            hid_socket: path,
+            ..Self::default()
+        }
+    }
+
+    fn prepare_device(&mut self, generation: u64) -> Result<(), &'static str> {
+        if !self.hardware {
+            return Ok(());
+        }
+        if self.client.is_none() {
+            self.client = self
+                .hid_socket
+                .as_ref()
+                .and_then(|path| kvm_agent::hid_client::HidClient::connect(path).ok());
+        }
+        if self.client.is_none() {
+            self.last_device_failure = Some(Instant::now());
+        }
+        let result = self
+            .client
+            .as_mut()
+            .ok_or("hid_unavailable")?
+            .grant(generation, LEASE_TTL);
+        if result.is_err() {
+            self.last_device_failure = Some(Instant::now());
+            self.client = None;
+            return Err("hid_unavailable");
+        }
+        self.device_sequence = 0;
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self) {
+        self.release();
+        self.connections.clear();
+        self.sessions.clear();
+        self.client = None;
+    }
+
+    pub fn hid_capability(&self) -> kvm_protocol::Capability<kvm_protocol::HidCapability> {
+        if self.hardware && self.client.is_none() {
+            kvm_protocol::Capability::unavailable(
+                kvm_protocol::DeviceState::Unknown,
+                "hid_not_confirmed",
+            )
+        } else {
+            kvm_protocol::Capability::available(kvm_protocol::HidCapability {
+                keyboard: true,
+                relative_mouse: true,
+                transport: if self.hardware { "unix-hid" } else { "memory" }.into(),
+            })
+        }
+    }
+
     #[cfg(test)]
     pub fn ensure_session(&mut self, id: Uuid) -> Uuid {
         self.ensure_session_until(id, SESSION_TTL)
@@ -122,13 +191,31 @@ impl Control {
     }
 
     pub fn expire(&mut self) {
+        if self.hardware
+            && self
+                .client
+                .as_mut()
+                .is_some_and(|client| !client.is_connected())
+        {
+            self.last_device_failure = Some(Instant::now());
+            self.client = None;
+            if let Some(lease) = &self.lease
+                && let Some(owner) = self.connections.get(&lease.owner)
+            {
+                owner.expired.send_replace(Some(lease.id));
+            }
+            self.release();
+        }
         let now = Instant::now();
         self.sessions.retain(|_, s| s.expires > now);
         self.connections
             .retain(|_, conn| self.sessions.contains_key(&conn.session));
         if let Some(lease) = &self.lease {
             if let Some(owner) = self.connections.get(&lease.owner) {
-                if lease.deadline > now {
+                if lease.deadline > now
+                    && lease.absolute_deadline > now
+                    && lease.idle_deadline > now
+                {
                     return;
                 }
                 owner.expired.send_replace(Some(lease.id));
@@ -149,12 +236,17 @@ impl Control {
         if self.lease.is_some() {
             return Err("control_busy");
         }
+        self.generation = self.generation.checked_add(1).ok_or("hid_unavailable")?;
+        self.prepare_device(self.generation)?;
         let id = Uuid::new_v4();
         self.lease = Some(Lease {
             id,
             owner,
             deadline: Instant::now() + LEASE_TTL,
             last_seq: 0,
+            generation: self.generation,
+            absolute_deadline: Instant::now() + MAX_CONTROL_DURATION,
+            idle_deadline: Instant::now() + INPUT_IDLE_LIMIT,
         });
         Ok(id)
     }
@@ -171,12 +263,27 @@ impl Control {
     }
 
     fn release(&mut self) {
-        self.lease = None;
+        if let Some(lease) = self.lease.take()
+            && let Some(client) = self.client.as_mut()
+            && client.revoke(lease.generation).is_err()
+        {
+            self.last_device_failure = Some(Instant::now());
+            self.client = None;
+        }
         self.hid.release_all();
     }
 
     pub fn status(&self) -> (Value, bool) {
         (self.hid.summary(), self.lease.is_some())
+    }
+
+    pub fn device_diagnostics(&self) -> Value {
+        json!({
+            "source":if self.hardware {"unix_hid_exchange"} else {"simulator"},
+            "connected":if self.hardware {Some(self.client.is_some())} else {None},
+            "last_exchange_ms":self.client.as_ref().and_then(|client| client.last_exchange_duration()).map(|duration| duration.as_secs_f64() * 1000.0),
+            "last_failure":self.last_device_failure.map(|at| json!({"reason":"hid_unavailable","age_ms":at.elapsed().as_millis()})),
+        })
     }
 
     pub fn input(&mut self, owner: Uuid, text: &str) -> Value {
@@ -201,7 +308,8 @@ impl Control {
             result["error"] = json!(error);
             result
         };
-        if event.version != 1 || event.request_id.is_empty() {
+        if event.version != 1 || event.request_id.trim().is_empty() || event.request_id.len() > 128
+        {
             return reject("invalid_message");
         }
         self.expire();
@@ -219,15 +327,47 @@ impl Control {
             if !event.payload.as_object().is_some_and(|p| p.is_empty()) {
                 return reject("invalid_payload");
             }
+            if self.hardware {
+                self.device_sequence = self.device_sequence.saturating_add(1);
+                if !self.client.as_mut().is_some_and(|client| {
+                    client
+                        .renew(lease.generation, self.device_sequence, LEASE_TTL)
+                        .is_ok()
+                }) {
+                    self.last_device_failure = Some(Instant::now());
+                    self.client = None;
+                    self.release();
+                    return reject("hid_unavailable");
+                }
+            }
             lease.deadline = Instant::now() + LEASE_TTL;
             let mut pong = reply("pong");
             pong["sent_at"] = json!(event.sent_at);
             return pong;
         }
-        match self.hid.apply(event.kind, &event.payload) {
-            Ok(()) => reply("input_ack"),
-            Err(error) => reject(error),
+        let generation = lease.generation;
+        let mut updated = self.hid.clone();
+        if let Err(error) = updated.apply(event.kind, &event.payload) {
+            return reject(error);
         }
+        if self.hardware {
+            self.device_sequence = self.device_sequence.saturating_add(1);
+            if !self.client.as_mut().is_some_and(|client| {
+                client
+                    .write(generation, self.device_sequence, updated.report())
+                    .is_ok()
+            }) {
+                self.last_device_failure = Some(Instant::now());
+                self.client = None;
+                self.release();
+                return reject("hid_unavailable");
+            }
+        }
+        if let Some(lease) = self.lease.as_mut() {
+            lease.idle_deadline = Instant::now() + INPUT_IDLE_LIMIT;
+        }
+        self.hid = updated;
+        reply("input_ack")
     }
 }
 

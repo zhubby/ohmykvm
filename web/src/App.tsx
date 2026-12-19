@@ -192,7 +192,7 @@ function AuthForm({ initialized, onSuccess, onInitialized }: {
     <button className="primary" type="submit" disabled={pending}>
       {pending ? '正在处理' : initialized ? '登录' : '创建管理员并登录'}<ArrowRight />
     </button>
-    <p>仅限本机访问，视频和键鼠仍使用模拟设备。</p>
+    <p>视频与键鼠来源由服务端设备配置决定。</p>
   </form>
 }
 
@@ -208,6 +208,8 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   const frame = useRef<HTMLDivElement>(null)
   const occupied = !isControl && status?.lease.active
   const video = status?.video
+  const hardware = status?.mode === "hardware"
+  const videoAvailable = !!status && (!video?.state || video.state === "available")
 
   useEffect(() => {
     const controller = new AbortController()
@@ -261,7 +263,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
     <header>
       <div className="bar">
         <Brand />
-        <span className="tag">本机模拟器</span>
+        <span className="tag">{hardware ? "设备代理" : "本机模拟器"}</span>
         <span className="grow" />
         <span className="connection"><i className={online ? 'ok' : ''} />{online ? '控制通道在线' : '正在连接'}</span>
         {administrator && <button onClick={() => {
@@ -275,12 +277,12 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
     {settingsOpen ? <AdminSettings onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
       <div className="heading">
         <h1>控制台</h1>
-        <span><Cable />未连接实机</span>
+        <span><Cable />{hardware ? "硬件兼容性待验收" : "未连接实机"}</span>
       </div>
       <div className="layout">
         <section className="screen panel" ref={screen} aria-label="视频预览">
           <div className="toolbar">
-            <Monitor /><h2>模拟画面</h2>
+            <Monitor /><h2>{hardware ? "采集画面" : "模拟画面"}</h2>
             <span className="grow" />
             <span className="mode">{isControl ? <MousePointer2 /> : <Eye />}{isControl ? '可输入' : '只读'}</span>
             {isControl && <button onClick={toggleLock} title="按 Esc 退出并归还控制权">
@@ -291,7 +293,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
             </button>
           </div>
           <div className="picture">
-            <VideoFrame ref={frame} isControl={isControl} send={send} relinquish={relinquish} onVideoState={setLive} />
+            <VideoFrame available={videoAvailable} ref={frame} isControl={isControl} send={send} relinquish={relinquish} onVideoState={setLive} />
             {!live && <div className="waiting">正在连接视频流…</div>}
           </div>
           <div className="strip">
@@ -311,7 +313,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
             </div>
             <p>{isControl
               ? locked ? '按 Esc 退出指针锁并归还控制权。' : '点击画面发送键鼠输入。切换窗口时自动归还控制权。'
-              : occupied ? '仍可观看画面。对方归还控制权后即可接管。' : '取得控制权后，点击画面即可操作模拟键盘和鼠标。'}</p>
+              : occupied ? '仍可观看画面。对方归还控制权后即可接管。' : '取得控制权后，点击画面即可发送键鼠输入。'}</p>
             {isControl
               ? <button className="primary release" onClick={relinquish}><UnlockKeyhole />归还控制权</button>
               : <button className="primary" disabled={!online || !live || !status || occupied || pending} onClick={claim}>
@@ -320,7 +322,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
             <div role="status">{notice}</div>
           </section>
           <section className="panel telemetry">
-            <div className="section-title"><h2>模拟器状态</h2><Activity /></div>
+            <div className="section-title"><h2>{hardware ? "设备状态" : "模拟器状态"}</h2><Activity /></div>
             <dl>
               <div><dt><Keyboard />按下的键</dt><dd>{status?.hid.keys_down ?? '—'}</dd></div>
               <div><dt><Mouse />按下的鼠标按钮</dt><dd>{status?.hid.buttons_down ?? '—'}</dd></div>
@@ -331,7 +333,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           </section>
         </aside>
       </div>
-      <footer>视频由本机生成，键鼠报告仅写入内存。{status && '心跳中断 ' + status.lease.ttl_ms / 1000 + ' 秒后自动释放键鼠。'}</footer>
+      <footer>{hardware ? "画面和输入通过本机设备代理传输，真实设备兼容性需单独验收。" : "视频由本机生成，键鼠报告仅写入内存。"}{status && '心跳中断 ' + status.lease.ttl_ms / 1000 + ' 秒后自动释放键鼠。'}</footer>
     </main>}
   </>
 }

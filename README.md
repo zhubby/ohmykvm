@@ -16,7 +16,7 @@
 **接线前注意**　ZERO 3E 的 PoE HAT 负责板卡供电，USB-C 1 同时承担 USB 2.0 OTG。
 先只接 PoE 和 UHC07，验证 VBUS 隔断后再接目标机 USB。普通并联 Y 线可能造成 5 V 回灌。
 
-当前应用已包含本机模拟器，尚无可直接刷写到 Radxa 的硬件代理。UHC07 的 Linux 采集模式、键鼠枚举与延迟均待实测，
+当前应用包含本机模拟器及可构建的 Linux 采集、HID 与设备发现实现，尚无经过 Radxa 验收的刷写镜像。UHC07 的 Linux 采集模式、键鼠枚举与延迟均待实测，
 这些实测安排在软件门禁完成之后。
 
 ## 本机运行
@@ -46,7 +46,7 @@ OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY=change-this-development-key cargo run --l
 4. 点击**退出会话**，同一会话的控制连接和视频流会关闭。重新进入时默认只读。
 
 控制端每秒发送一次心跳。服务端按单调时钟独立检查，距上次有效心跳满 2.5 秒即开始释放。
-重复序号和普通输入都不能延长租约。服务端会先清空旧键鼠状态，再允许下一位控制者接管。
+重复序号和普通输入都不能延长心跳截止时间。连续 5 分钟无有效输入或控制满 1 小时也会释放，心跳不会延长这两个上限。服务端会先清空旧键鼠状态，再允许下一位控制者接管。
 
 ## 回归测试
 
@@ -65,7 +65,7 @@ PLAYWRIGHT_CHANNEL=chrome npm --prefix web test
 
 完整门禁可运行 `packaging/scripts/quality-gate.sh --soak-seconds 30`，包括真实 HTTPS 和临时目录部署演练。8 小时模拟耐久需单独运行并保留输出。
 
-## 部署骨架（尚未进行实机验证）
+## 部署（尚未进行实机验证）
 
 `packaging/` 提供 systemd 单元、ConfigFS HID 模板和安装/升级/回滚脚本。它们面向阶段 0–7 的本机模拟与 CI 演练，尚未在 Radxa、真实 UDC、`/dev/hidg*` 或 UHC07 上验证。详见 [部署与运维](docs/DEPLOYMENT.md)。
 
@@ -79,3 +79,9 @@ DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=next packaging/
 
 项目采用 [Apache-2.0](LICENSE)。第三方依赖保留各自授权，发布包附带原始授权文件及来源清单，
 详见[第三方授权说明](docs/THIRD_PARTY.md)。管理员设置页支持配置快照和用户管理，配置重启后生效。
+
+## 设备模式
+
+默认 `OHMYKVM_DEVICE_MODE=simulator`。显式使用 `hardware` 后，视频通过 `capture-agent`
+的私有 Unix socket 读取，HID 可单独配置。未配置 HID 时保持只读，采集失效时清除旧画面。
+部署依赖、设备权限与启用步骤见[部署与运维](docs/DEPLOYMENT.md)，真机测试仍统一放在阶段 8。

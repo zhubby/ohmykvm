@@ -12,7 +12,7 @@ test('首次初始化、密码登录、刷新恢复与退出后只读', async ({
   await expect(page.getByRole('alert')).toHaveText('两次输入的密码不一致')
   await page.getByLabel('确认密码').fill(password)
   await page.getByRole('button', { name: '创建管理员并登录' }).click()
-  const image = page.getByAltText('模拟目标机视频')
+  const image = page.getByAltText('目标机视频')
   await expect(image).toHaveJSProperty('naturalWidth', 1280)
   const me = await page.request.get('/api/v1/me')
   expect(await me.json()).toMatchObject({ role: 'admin' })

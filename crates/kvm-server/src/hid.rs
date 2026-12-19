@@ -1,7 +1,7 @@
 //! In-memory USB reports. Only aggregate counts are exposed to the console.
 use serde_json::{Value, json};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Hid {
     // Boot keyboard layout: modifiers, reserved byte, six simultaneous keys.
     keyboard: [u8; 8],
@@ -17,6 +17,7 @@ impl Hid {
             "key_down" | "key_up" if fields.len() == 1 => {
                 let usage = payload["usage"].as_u64().ok_or("invalid_usage")?;
                 self.key(usage, kind == "key_down")?;
+                self.mouse = [self.mouse[0], 0, 0, 0];
             }
             "mouse_move" if fields.len() == 2 => {
                 let dx = relative(&payload["dx"])?;
@@ -82,6 +83,13 @@ impl Hid {
         self.keyboard = [0; 8];
         self.mouse = [0; 4];
         self.reports = self.reports.saturating_add(2);
+    }
+
+    pub fn report(&self) -> kvm_agent::HidReport {
+        kvm_agent::HidReport {
+            keyboard: self.keyboard,
+            mouse: self.mouse,
+        }
     }
 
     pub fn summary(&self) -> Value {

@@ -1,20 +1,21 @@
 # 软件部署与回滚
 
-这些文件是阶段 5 的可审查部署骨架。它们默认不启用服务，也不会在开发机上写入 `/sys`、GPIO 或 UDC。先构建 `target/release/kvm-server` 和 `web/dist`，再用 `RELEASE=target/release WEB_DIST=web/dist DRY_RUN=1 ROOT=/tmp/ohmykvm-stage packaging/scripts/install.sh` 检查安装路径。正式安装时 `RELEASE` 必须指向包含 `kvm-server` 的构建目录，`WEB_DIST` 指向前端构建产物，`VERSION` 用于保留可回滚的版本目录。
+这些文件覆盖阶段 5 的软件部署与阶段 7 的打包检查。它们默认不启用服务，也不会在开发机上写入 `/sys`、GPIO 或 UDC。先构建 `target/release/kvm-server`、`hid-agent`、`capture-agent` 和 `web/dist`，生成第三方清单，再用 `RELEASE=target/release WEB_DIST=web/dist DRY_RUN=1 ROOT=/tmp/ohmykvm-stage packaging/scripts/install.sh` 检查安装路径。正式安装时 `RELEASE` 必须指向包含这三个程序的构建目录，`WEB_DIST` 指向前端构建产物，`VERSION` 用于保留可回滚的版本目录。
 
 `ohmykvm.service` 以低权限用户运行控制面，`ohmykvm-hid.service` 才拥有建立 ConfigFS Gadget 所需的 root 权限。ConfigFS helper 在没有 UDC 时拒绝继续，尚未审查目标板的 VBUS 隔断、角色和报告描述符前不会猜测配置。HID helper 安装在 `/usr/lib/ohmykvm/configfs-hidg`，控制面通过 `/usr/lib/ohmykvm/current/kvm-server` 启动，静态页面通过 `OHMYKVM_WEB_DIST` 从同一 release 提供。
 
 升级前先备份 `/etc/ohmykvm`，运行 `RELEASE=target/release DRY_RUN=1 ROOT=/tmp/ohmykvm-stage packaging/scripts/upgrade.sh` 检查动作。正式升级应先停止控制输入、保留只读管理面、验证 `/healthz` 和能力状态，再重启服务。失败时恢复备份并保持只读，禁止重放旧输入。`rollback.sh --dry-run` 会选择当前版本之外最近的 release 目录。
 
-卸载脚本只移除安装文件，保留配置、审计和日志。真实 Radxa 安装、systemd 启动、ConfigFS 枚举和回滚仍属于阶段 8 前的部署模拟验证，当前没有真机结论。
+卸载脚本只移除安装文件，保留配置、审计和日志。真实 Radxa 安装、systemd 启动、ConfigFS 枚举和回滚统一留到阶段 8，当前没有真机结论。
 
 ## 临时目录部署回归
 
 构建后运行部署回归脚本。它会在独立临时根目录实际执行安装、升级、回滚和卸载，核对前端资源、版本链接、配置备份和卸载后保留的状态。测试用 `systemctl` 替身记录重启请求，不会调用开发机的 systemd。退出时自动清理临时目录。
 
 ```sh
-cargo build --release --locked -p kvm-server
+cargo build --release --locked -p kvm-server -p kvm-agent --bins
 npm --prefix web run build
+python3 packaging/scripts/third-party-notices.py --output target/third-party-notices
 packaging/scripts/test-deployment.sh
 ```
 
@@ -40,7 +41,7 @@ OHMYKVM_PUBLIC_ORIGIN=https://kvm.example.test:8787
 
 三个变量需要同时设置。公开 Origin 只包含 HTTPS 协议、主机和可选端口，不能带路径或末尾斜线。
 证书应由客户端信任的 CA 签发，私钥仅允许服务用户读取。非回环监听同时要求密码认证与 TLS，
-TLS 模式禁止远程首次初始化。当前设备仍是模拟源，开放管理网访问不会启用真实视频或 HID。
+TLS 模式禁止远程首次初始化。默认设备是模拟源，开放管理网访问不会启用真实视频或 HID。
 生产环境还需按实际管理网络设置防火墙，不能使用开发示例密钥。
 
 安装包提供 `/etc/ohmykvm/ohmykvm.env.example`，不会覆盖已有运行配置，也不会生成默认凭据。
@@ -70,9 +71,9 @@ SQLite 自动从 schema v1 迁移到 v2，保留用户、会话和审计，遇�
 慢查看者会释放连接名额，其他查看者和控制 watchdog 可以继续运行。
 HTTP 与 HTTPS 停机均保留最长 5 秒的连接清理时间。
 
-## HID 代理与授权文件
+## 设备代理与授权文件
 
-发布构建现需同时构建 `kvm-server` 和 `hid-agent`，安装前生成第三方清单。
+发布构建同时包含 `kvm-server`、`hid-agent` 和 `capture-agent`，安装前生成第三方清单。
 
 ```sh
 cargo build --release --locked -p kvm-server -p kvm-agent --bins
@@ -84,5 +85,192 @@ NOTICES_DIR=target/third-party-notices RELEASE=target/release WEB_DIST=web/dist 
 记录来源和内容摘要。说明见 [第三方授权](THIRD_PARTY.md)。生成检查不构成法律兼容性结论。
 
 `hid-agent` 有独立单调时钟租约检查、私有 Unix socket 和有界协议，Linux 设备打开使用非阻塞方式。
-服务模板尚不自动启用。当前控制面仍使用内存 HID，代理接入仍在开发。
-真实 Gadget 节点权限、UDC 和目标机枚举必须在阶段 8 验收。ConfigFS 描述符已经通过离线长度和键码范围测试。
+`capture-agent` 独立拥有 V4L2 子进程，通过有界 Unix socket 向控制面提供 MJPEG。
+安装只放置服务模板和示例文件，不会启动代理、建立 Gadget 或切换硬件模式。
+真实 Gadget 节点权限、UDC、采集及目标机枚举必须在阶段 8 验收。ConfigFS 描述符已经通过离线长度和键码范围测试。
+
+## Linux 硬件模式准备
+
+默认 `OHMYKVM_DEVICE_MODE=simulator`。显式改为 `hardware` 时还必须配置
+`OHMYKVM_CAPTURE_SOCKET`，否则控制面拒绝启动。采集代理离线时保持真实设备的离线状态，
+不会补入模拟图像。`OHMYKVM_HID_SOCKET` 可不配置，此时硬件模式仅用于查看，不能申请控制。
+本节供阶段 8 使用，不表示这些步骤已在硬件上执行。
+
+在目标 Linux 发行版安装 `v4l-utils`，核对 `v4l2-ctl` 的绝对路径及该发行版提供的许可证和声明。
+该程序作为外部系统依赖使用，当前发布清单只收录随项目打包的 Rust 与生产 npm 依赖，
+不涵盖发行版软件。采集代理直接执行配置的程序，清空子进程环境后仅设置 `LC_ALL=C`，不使用 shell 或 PATH 查找。
+
+从 `/dev/v4l/by-id` 选择已确认的采集接口符号链接，核对其指向 `/dev` 内的字符设备。
+环境文件中去掉以下变量的注释并替换设备标识。
+
+```sh
+OHMYKVM_DEVICE_MODE=hardware
+OHMYKVM_CAPTURE_SOCKET=/run/ohmykvm-capture/video.sock
+OHMYKVM_V4L2_CTL=/usr/bin/v4l2-ctl
+OHMYKVM_CAPTURE_DEVICE=/dev/v4l/by-id/REPLACE_WITH_VERIFIED_DEVICE
+```
+
+采集服务以 `ohmykvm` 用户、`video` 附加组运行，创建 `0700` 的 `/run/ohmykvm-capture`，
+socket 权限为 `0600`。控制面使用相同服务账号访问 socket，不加入 `video` 或 `input` 组。
+这提供进程与设备访问范围的隔离，同账号进程仍共享账号权限。
+`DevicePolicy=closed` 默认不允许任何采集设备，管理员应在
+`/etc/systemd/system/ohmykvm-capture-agent.service.d/device.conf` 中仅放行选定接口。
+
+```ini
+[Service]
+DeviceAllow=/dev/v4l/by-id/REPLACE_WITH_VERIFIED_DEVICE rw
+```
+
+V4L2 配置需要读写设备。systemd 在服务启动时将路径解析为设备号，设备重插改变设备号后
+需要重新核对并重启采集服务。禁止改为整个 `char-video4linux` 类的放行。
+设备文件的账号权限也须允许 `ohmykvm` 访问。如果发行版默认权限不适用，可将下列规则作为
+本机 udev 文件的模板，替换全部占位符并核对它只匹配一台设备、一个采集接口。
+
+```udev
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="REPLACE_VID", ATTRS{idProduct}=="REPLACE_PID", ATTRS{serial}=="REPLACE_SERIAL", ATTR{index}=="REPLACE_INDEX", GROUP="video", MODE="0660"
+```
+
+没有序列号时应使用经过确认的物理设备路径匹配，不能直接删除匹配条件形成宽泛规则。
+此例只涉及视频接口，不授予主机键盘、鼠标或任意 `hidraw` 的访问权限。
+
+硬件控制面的依赖可通过 `/etc/systemd/system/ohmykvm.service.d/capture.conf` 显式设置。
+
+```ini
+[Unit]
+Requires=ohmykvm-capture-agent.service
+After=ohmykvm-capture-agent.service
+```
+
+启用 HID 前还需单独审查 ConfigFS 的 VID/PID、序列号、UDC 和接线，给实际
+`/dev/hidg0`、`/dev/hidg1` 设置最小读写权限，再配置 `OHMYKVM_HID_SOCKET` 并启用 HID 代理。
+HID 服务模板的设备白名单只包含这两个节点，不能替换为通配主机输入设备的规则。
+硬件代理服务须由管理员明确启动，安装脚本不会自动启用。
+
+发布内三个常驻服务和 Gadget setup 服务均设置 journal 每 30 秒最多 200 条日志。
+该限制控制消息速率，不限制 journal 总大小。可在目标机依据现有日志策略，为
+`/etc/systemd/journald.conf.d/ohmykvm-retention.conf` 配置如下容量上限。
+
+```ini
+[Journal]
+SystemMaxUse=256M
+RuntimeMaxUse=64M
+```
+
+这些 journald 设置作用于主机全部日志，安装包不会自动写入。目标机仍需验证 systemd
+版本、设备 cgroup、udev 匹配和 Linux 文件权限。macOS 的临时目录回归只检查安装内容。
+
+## 状态备份与恢复
+
+`packaging/scripts/backup-state.py` 使用 Python 标准库的 SQLite backup API 创建一致性数据库快照。
+安装后可执行 `/usr/lib/ohmykvm/current/backup-state.py`，需要 Python 3.9 或更新版本。
+已提交的 WAL 数据会纳入快照，尚未提交的事务不会纳入。配置目录按文件复制，备份期间应保持
+配置文件不变。备份目录包含配置与会话密钥等敏感内容，应保存到受控位置。目录权限为 `0700`，
+文件权限为 `0600`，所有输入路径均拒绝符号链接和特殊文件。
+
+先选择尚不存在的备份目录，然后执行以下命令。工具不会覆盖已有备份。
+
+```sh
+python3 packaging/scripts/backup-state.py backup \
+  --database /var/lib/ohmykvm/ohmykvm.sqlite3 \
+  --config-dir /etc/ohmykvm \
+  --output /var/lib/ohmykvm/backup-before-upgrade \
+  --timeout-seconds 5
+```
+
+备份清单记录格式版本、数据库 schema、文件长度和 SHA-256 摘要，不包含配置正文。
+数据库快照通过 `PRAGMA integrity_check` 后才保留。SQLite 锁等待和备份复制受截止时间限制，
+失败会清理本次创建的输出。文件系统自身的阻塞 I/O 不由 Python 截止时间中断。
+摘要用于检测意外损坏。它没有独立签名，不能保证备份在不可信存储中的真实性。
+
+恢复前先验证并写入新的数据库文件和配置目录。工具会检查完整清单、摘要与 SQLite 完整性，
+拒绝未来格式、路径穿越、额外文件及已存在的目标。不会停止服务或覆盖运行中的状态。
+
+```sh
+python3 packaging/scripts/backup-state.py restore \
+  --backup /var/lib/ohmykvm/backup-before-upgrade \
+  --database /var/lib/ohmykvm/ohmykvm-restored.sqlite3 \
+  --config-dir /etc/ohmykvm-restored \
+  --timeout-seconds 5
+```
+
+验证恢复后的账号和配置后，停止控制服务，确认所有输入已释放，再将部署配置指向恢复的路径。
+保留原数据库和配置以便回退，并核对恢复文件的服务用户归属。恢复的会话记录可能包含备份时
+仍有效的 Cookie，正式切换时应轮换会话密钥以使旧会话失效，并要求重新登录。
+
+离线回归只使用临时目录，不会访问主机 `/etc` 或 `/var/lib/ohmykvm`。
+
+```sh
+python3 packaging/scripts/test-backup-state.py
+```
+
+## 软件归档与校验清单
+
+安装包面向当前构建平台，跨平台发布需在对应平台重新构建二进制。Linux 采集依赖单独安装的
+`v4l-utils`，归档不会把该系统工具打包，也不宣称已通过 Radxa 硬件验收。
+
+```sh
+cargo build --release --locked -p kvm-server -p kvm-agent --bins
+npm --prefix web run build
+python3 packaging/scripts/third-party-notices.py --offline --output target/third-party-notices
+mkdir -p target/releases
+python3 packaging/scripts/package-release.py --version development \
+  --output target/releases/ohmykvm-development.tar.gz
+```
+
+输出路径必须尚不存在。归档含三个二进制、前端、安装与恢复脚本、部署模板、项目及第三方授权、
+文档和锁文件。`MANIFEST.json` 记录每个文件的长度、权限、SHA-256、平台、源码提交及工作区是否有改动。
+摘要用于发现损坏，没有签名。`source_dirty=true` 的归档不能据提交号推断源码完全一致。
+相同输入字节和相同源码状态生成字节一致的归档，编译器产物本身的可重现性另行验证。
+所有输入目录须由管理员控制并在打包期间保持不变。脚本拒绝显式输入根、仓库内目录组件及树内
+符号链接和特殊文件。打包者负责确认三个二进制来自所记录提交，脚本不验证编译来源。
+
+从可信源码取得校验脚本，在解压前检查归档路径、文件清单、权限、长度和摘要。
+
+```sh
+python3 packaging/scripts/verify-release.py target/releases/ohmykvm-development.tar.gz
+```
+
+该检查证明归档与随附清单一致，来源真实性仍需通过可信下载渠道或独立摘要确认。
+
+解压到私有暂存目录，核对清单后，在解压目录执行安装脚本并显式指定二进制和前端位置。
+
+```sh
+RELEASE=bin WEB_DIST=web NOTICES_DIR=third-party-notices VERSION=development \
+  packaging/scripts/install.sh
+```
+
+完整门禁同时从生成的归档解压并执行临时根目录安装、升级、回滚和卸载，避免只验证源码树。
+GitHub Actions 为 Ubuntu 与 macOS 分别保留平台归档和校验输出，aarch64 设备代理另做交叉编译。
+
+## 只读存储故障演练
+
+自动化测试在 SQLite 连接上启用 `PRAGMA query_only=ON`，确认持久写入返回管理错误，
+已登录用户仍能读状态，持有按键的租约在原截止时间内释放。取消故障后可重新登录和保存配置。
+事务回归检查失败操作没有留下部分配置和审计记录。这是数据库级只读注入，未实际挂载只读文件系统。
+
+```sh
+cargo test -p kvm-server --locked read_only_
+```
+
+## 运行状态与诊断
+
+`/healthz` 是公开存活探针，报告软件版本、协议、配置 schema、设备模式和单调运行时长，
+不等待认证、数据库或设备。`ok=true` 只说明 HTTP 服务存活，设备是否可用需登录后查状态和能力。
+
+`/api/v1/status` 的 `diagnostics` 包含 watchdog 最近完成时间、两秒窗口的服务端观测帧率、
+最新帧被观察后的时间、HID 最近请求应答耗时与最近设备故障。帧率由服务端序号增量测量，
+既有 `video.fps` 仍表示模拟配置或协商模式，分别通过 `fps_source` 标识。
+观测帧率不等于 HDMI 输入帧率、浏览器渲染帧率或端到端延迟。
+Linux 内存来自 `/proc/self/status` 的当前 VmRSS，macOS 无此来源时明确返回 `null`。
+USB 错误计数和跨进程采集时间尚无可靠来源，保持 `null`。
+模拟模式的 `device.source=independent_fake_device_model` 标识独立故障测试模型，
+其中计数不作为正在编码的视频或当前 Control 输入统计，运行统计使用 `video`、`hid` 和 `diagnostics`。
+
+服务端向 stderr 输出固定字段的 JSON 启停、存储错误和采集状态变更事件，另保留 stdout 监听提示。
+启动失败仅输出固定 `service_failed`，不输出原始错误字符串，排障先核对监听、数据库、TLS 和设备配置。
+失败原因详细分类仍可后续扩充，禁止把 Cookie、令牌、密码和输入正文写入日志。
+
+可选 GPIO 只有库接口，默认没有动作和网络入口。Linux GPIO v2 实现仅支持 aarch64 与 x86_64，
+需要显式选择 `/dev/gpiochipN`、线号、极性及允许动作。异常会禁用适配器并仅重试撤销输出。
+进程被强制终止、驱动卡住或掉电时，软件无法保证及时恢复物理电平，必须采用隔离电路与外部
+上拉或下拉建立无源安全状态，接线及释放行为统一在阶段 8 单独验证。

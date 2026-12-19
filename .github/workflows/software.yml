@@ -55,6 +55,12 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           packaging/scripts/quality-gate.sh --soak-seconds 10 2>&1 | tee artifacts/quality-gate.log
+      - name: Build platform software archive
+        run: |
+          set -euo pipefail
+          python3 packaging/scripts/third-party-notices.py --output target/third-party-notices
+          python3 packaging/scripts/package-release.py --version "0.1.0-dev-${GITHUB_SHA}" --output artifacts/ohmykvm-software.tar.gz
+          python3 packaging/scripts/verify-release.py artifacts/ohmykvm-software.tar.gz | tee artifacts/archive-verification.txt
       - name: Preserve verification output
         if: always()
         uses: actions/upload-artifact@v4
@@ -66,6 +72,19 @@ jobs:
             web/playwright-report/
           if-no-files-found: warn
           retention-days: 14
+
+  linux-arm64-compile:
+    name: Linux aarch64 device adapter compilation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust target and Clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target aarch64-unknown-linux-gnu
+          rustup default stable
+      - name: Compile all device adapter targets
+        run: cargo clippy -p kvm-agent --locked --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
 
   eight-hour-soak:
     name: Eight-hour simulator soak (self-hosted Linux)

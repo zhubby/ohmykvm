@@ -29,6 +29,8 @@ else
 fi
 printf '%s\n' '== TLS integration =='
 packaging/scripts/test-tls.sh
+printf '%s\n' '== Process crash and recovery =='
+node packaging/scripts/test-runtime.mjs
 printf '%s\n' '== TCP streaming backpressure =='
 python3 packaging/scripts/test-streaming.py
 printf '%s\n' '== Packaging shell syntax =='
@@ -37,6 +39,9 @@ for file in packaging/scripts/*.sh packaging/hidg/*.sh; do
 done
 python3 packaging/scripts/test-hid-descriptors.py
 python3 packaging/scripts/test-third-party-notices.py
+python3 packaging/scripts/test-package-release.py
+printf '%s\n' '== SQLite and configuration backup regression =='
+python3 packaging/scripts/test-backup-state.py
 python3 packaging/scripts/third-party-notices.py --output "$stage/notices"
 export NOTICES_DIR="$stage/notices"
 printf '%s\n' '== Packaging dry-run =='
@@ -47,6 +52,19 @@ DRY_RUN=1 ROOT="$stage" packaging/scripts/uninstall.sh >/dev/null
 printf '%s\n' '== Release build and staged deployment test =='
 cargo build --release --locked -p kvm-server -p kvm-agent --bins
 RELEASE=target/release WEB_DIST=web/dist packaging/scripts/test-deployment.sh
+printf '%s\n' '== Release archive =='
+python3 packaging/scripts/package-release.py --release target/release --web-dist web/dist --notices-dir "$NOTICES_DIR" --version quality --output "$stage/release.tar.gz"
+python3 packaging/scripts/package-release.py --release target/release --web-dist web/dist --notices-dir "$NOTICES_DIR" --version quality --output "$stage/release-again.tar.gz"
+cmp "$stage/release.tar.gz" "$stage/release-again.tar.gz"
+python3 packaging/scripts/verify-release.py "$stage/release.tar.gz"
+printf '%s\n' '== Extracted archive deployment =='
+mkdir "$stage/extracted"
+tar -xzf "$stage/release.tar.gz" -C "$stage/extracted"
+archive_root=$(find "$stage/extracted" -mindepth 1 -maxdepth 1 -type d)
+(
+    cd "$archive_root"
+    RELEASE=bin WEB_DIST=web NOTICES_DIR=third-party-notices packaging/scripts/test-deployment.sh
+)
 if ((SOAK_SECONDS > 0)); then
     printf '== Simulator soak (%s seconds) ==\n' "$SOAK_SECONDS"
     SOAK_SECONDS="$SOAK_SECONDS" packaging/scripts/soak-simulator.sh --seconds "$SOAK_SECONDS"

@@ -90,6 +90,13 @@ impl Database {
         Self::prepare(Connection::open_in_memory()?)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_query_only(&self, enabled: bool) {
+        self.connection
+            .pragma_update(None, "query_only", enabled)
+            .unwrap();
+    }
+
     fn prepare(mut connection: Connection) -> Result<Self> {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -405,6 +412,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn read_only_storage_rejects_changes_without_partial_state_and_recovers() {
+        let database = Database::memory().unwrap();
+        let mut configuration = database.load_configuration().unwrap();
+        configuration.max_video_viewers = 2;
+        let event = AuditEvent::new(100, "admin", "save_configuration", "success");
+        database
+            .connection
+            .execute_batch("PRAGMA query_only = ON;")
+            .unwrap();
+        assert!(
+            database
+                .save_configuration(configuration.revision, &configuration, &event)
+                .is_err()
+        );
+        assert!(database.audit(&event).is_err());
+        assert!(database.save_sessions(&SessionStore::default()).is_err());
+        assert_eq!(database.load_configuration().unwrap().max_video_viewers, 8);
+        assert!(database.recent_audit(100).unwrap().is_empty());
+        database
+            .connection
+            .execute_batch("PRAGMA query_only = OFF;")
+            .unwrap();
+        database
+            .save_configuration(configuration.revision, &configuration, &event)
+            .unwrap();
+        assert_eq!(database.load_configuration().unwrap().max_video_viewers, 2);
+        assert_eq!(database.recent_audit(100).unwrap().len(), 1);
     }
 
     #[test]

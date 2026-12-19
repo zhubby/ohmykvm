@@ -110,7 +110,8 @@ PY
 cp "$server_binary" "$stage/kvm-server"
 server_binary="$stage/kvm-server"
 printf 'soak binary sha256=%s git_head=%s\n' "$(shasum -a 256 "$server_binary" | cut -d ' ' -f1)" "$(git rev-parse HEAD)"
-OHMYKVM_LISTEN="$ADDRESS" OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY="$KEY" \
+printf 'soak source_dirty=%s device_mode=simulator platform=%s\n' "$(test -z "$(git status --porcelain)" && printf false || printf true)" "$(uname -sm)"
+OHMYKVM_DEVICE_MODE=simulator OHMYKVM_LISTEN="$ADDRESS" OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY="$KEY" \
     "$server_binary" >"$log" 2>&1 &
 server_pid=$!
 ready=0
@@ -118,7 +119,7 @@ for _ in {1..100}; do
     kill -0 "$server_pid" 2>/dev/null || { printf 'simulator server failed to start\n' >&2; exit 1; }
     # The startup line is emitted only after this process binds its listener.
     # An unrelated server already using this port must not satisfy readiness.
-    if grep -Fq "ohmykvm simulator listening on http://$ADDRESS" "$log" &&
+    if grep -Fq "ohmykvm listening on http://$ADDRESS" "$log" &&
         curl --silent --show-error --fail --connect-timeout 1 --max-time 2 "http://$ADDRESS/healthz" >/dev/null 2>&1; then
         ready=1
         break

@@ -1,0 +1,7 @@
+2026-12-19 16:36:38 UTC
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+Compilation only. No Linux execution or hardware validation.
+    Checking kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.43s
+    Checking kvm-agent v0.1.0 (/Volumes/TUF ESD-T1A Media/Workspaces/ohmykvm/crates/kvm-agent)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s

@@ -9,6 +9,8 @@ ConditionDirectoryNotEmpty=/sys/class/udc
 Type=oneshot
 RemainAfterExit=yes
 User=root
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
 ExecStart=/usr/lib/ohmykvm/configfs-hidg setup
 ExecStop=/usr/lib/ohmykvm/configfs-hidg teardown
 

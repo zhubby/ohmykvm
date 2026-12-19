@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 const claim = (page: Page) => page.getByRole('button', { name: '取得控制权' })
 const release = (page: Page) => page.getByRole('button', { name: '归还控制权' })
-const image = (page: Page) => page.getByAltText('模拟目标机视频')
+const image = (page: Page) => page.getByAltText('目标机视频')
 
 async function openConsole(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' })
@@ -87,4 +87,25 @@ test('退出会话终止已打开的视频流，重新进入时只读', async ({
   await expect(image(page)).toHaveJSProperty('naturalWidth', 1280)
   await expect(claim(page)).toBeEnabled()
   await expectInput(page, false, 0, 0)
+})
+
+test('采集代理离线时隐藏旧画面，恢复后重新连接', async ({ page }) => {
+  let offline = false
+  await page.route('**/api/v1/status', async route => {
+    const response = await route.fetch()
+    const status = await response.json()
+    status.mode = 'hardware'
+    status.video.state = offline ? 'offline' : 'available'
+    status.video.source = 'capture-agent'
+    await route.fulfill({ json: status })
+  })
+  await openConsole(page)
+  await expect(page.getByText('设备代理', { exact: true })).toBeVisible()
+  offline = true
+  await expect(image(page)).toBeHidden()
+  await expect(image(page)).not.toHaveAttribute('src', '/video/stream.mjpeg')
+  await expect(claim(page)).toBeDisabled()
+  offline = false
+  await expect(image(page)).toBeVisible()
+  await expect(claim(page)).toBeEnabled()
 })

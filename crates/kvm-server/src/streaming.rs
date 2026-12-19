@@ -24,6 +24,8 @@ pub fn mjpeg(
     slot: OwnedSemaphorePermit,
     write_timeout: Duration,
 ) -> Body {
+    let mut body_ended = ended.clone();
+    frames.mark_changed();
     let (sender, mut receiver) = mpsc::channel(1);
     let (cancel, mut cancelled) = watch::channel(());
     let shared_slot = Arc::new(Mutex::new(Some(slot)));
@@ -40,6 +42,9 @@ pub fn mjpeg(
             }
             // Do not retain the watch borrow across an await.
             let frame = frames.borrow_and_update().clone();
+            if frame.jpeg.is_empty() {
+                break;
+            }
             let chunk = multipart(frame);
             let delivered = tokio::select! {
                 biased;
@@ -56,6 +61,7 @@ pub fn mjpeg(
         loop {
             let chunk = tokio::select! {
                 biased;
+                _ = body_ended.changed() => break,
                 _ = cancelled.changed() => break,
                 chunk = receiver.recv() => match chunk { Some(chunk) => chunk, None => break },
             };
@@ -153,5 +159,39 @@ mod tests {
         assert_eq!(slots.available_permits(), 1);
         assert!(body.collect().await.unwrap().to_bytes().is_empty());
         assert_eq!(source.receiver_count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    #[tokio::test]
+    async fn offline_frame_ends_existing_stream_without_sending_empty_jpeg() {
+        let (source, _) = watch::channel(Frame {
+            seq: 1,
+            jpeg: Bytes::from_static(b"old"),
+        });
+        let (end, _) = watch::channel(());
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let body = mjpeg(
+            source.subscribe(),
+            end.subscribe(),
+            slots.clone().acquire_owned().await.unwrap(),
+            Duration::from_secs(1),
+        );
+        source.send_replace(Frame {
+            seq: 1,
+            jpeg: Bytes::new(),
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), body.collect())
+                .await
+                .unwrap()
+                .unwrap()
+                .to_bytes()
+                .is_empty()
+        );
+        assert_eq!(slots.available_permits(), 1);
     }
 }

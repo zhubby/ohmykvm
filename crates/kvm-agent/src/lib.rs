@@ -453,3 +453,17 @@ mod tests {
 pub mod hid_runtime;
 
 pub mod capture;
+
+#[cfg(unix)]
+pub mod v4l2;
+
+#[cfg(unix)]
+pub mod capture_transport;
+
+#[cfg(unix)]
+pub mod device;
+
+#[cfg(unix)]
+pub mod hid_client;
+
+pub mod power;

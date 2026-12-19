@@ -3,6 +3,7 @@ import type { KeyboardEvent, Ref } from 'react'
 
 type Props = {
   ref?: Ref<HTMLDivElement>
+  available: boolean
   isControl: boolean
   send: (type: string, payload?: Record<string, unknown>) => void
   relinquish: () => void
@@ -31,13 +32,13 @@ function relative(value: number) {
   return Math.max(-127, Math.min(127, Math.round(value)))
 }
 
-export default function VideoFrame({ ref, isControl, send, relinquish, onVideoState }: Props) {
+export default function VideoFrame({ ref, available, isControl, send, relinquish, onVideoState }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const keys = useRef(new Set<number>())
   const buttons = useRef(new Set<number>())
   const [live, setLive] = useState(false)
-  const active = isControl && live
+  const active = isControl && live && available
   useImperativeHandle(ref, () => frame.current!, [])
 
   const clearInput = useCallback(() => {
@@ -50,6 +51,12 @@ export default function VideoFrame({ ref, isControl, send, relinquish, onVideoSt
 
   useEffect(() => {
     const img = image.current!
+    if (!available) {
+      img.removeAttribute('src')
+      setLive(false)
+      return
+    }
+    img.src = '/video/stream.mjpeg'
     // Chromium can lose a multipart stream without firing an image error.
     // It reports zero natural width when the decoded image disappears.
     const timer = window.setInterval(() => {
@@ -60,7 +67,7 @@ export default function VideoFrame({ ref, isControl, send, relinquish, onVideoSt
       }
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [available])
 
   useEffect(() => {
     const element = frame.current!
@@ -140,11 +147,11 @@ export default function VideoFrame({ ref, isControl, send, relinquish, onVideoSt
     >
       <img
         ref={image}
-        alt="模拟目标机视频"
-        src="/video/stream.mjpeg"
+        alt="目标机视频"
+        src={available ? "/video/stream.mjpeg" : undefined}
         draggable={false}
-        style={{ visibility: live ? 'visible' : 'hidden' }}
-        onLoad={() => setLive(true)}
+        style={{ visibility: live && available ? 'visible' : 'hidden' }}
+        onLoad={() => setLive(available)}
         onError={() => setLive(false)}
       />
     </div>

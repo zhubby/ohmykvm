@@ -7,17 +7,19 @@ Wants=network-online.target
 Type=simple
 User=ohmykvm
 Group=ohmykvm
-SupplementaryGroups=video,input
 EnvironmentFile=-/etc/ohmykvm/ohmykvm.env
 Environment=OHMYKVM_DATABASE=/var/lib/ohmykvm/ohmykvm.sqlite3
 Environment=OHMYKVM_WEB_DIST=/usr/lib/ohmykvm/current/web
 ExecStart=/usr/lib/ohmykvm/current/kvm-server
 Restart=on-failure
 RestartSec=2
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+DevicePolicy=closed
 ReadWritePaths=/var/lib/ohmykvm /var/log/ohmykvm /run/ohmykvm
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 

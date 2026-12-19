@@ -30,6 +30,8 @@ use uuid::Uuid;
 mod auth_tests;
 mod configuration;
 mod control;
+mod diagnostics;
+mod hardware;
 mod hid;
 mod storage;
 mod streaming;
@@ -43,11 +45,14 @@ struct AppState {
     control: Arc<Mutex<Control>>,
     auth: Arc<Mutex<AuthState>>,
     device: Arc<Mutex<FakeDeviceAgent>>,
+    hardware_capture: Option<Arc<std::sync::Mutex<hardware::CaptureState>>>,
+    discovery: Option<Arc<std::sync::Mutex<Option<kvm_agent::device::DeviceSnapshot>>>>,
     login_limits: Arc<Mutex<RateLimiter>>,
     video_slots: Arc<Semaphore>,
     socket_slots: Arc<Semaphore>,
     public_origin: Option<String>,
     configuration: Arc<configuration::ServerConfiguration>,
+    diagnostics: Arc<diagnostics::Diagnostics>,
 }
 
 struct AuthState {
@@ -85,7 +90,15 @@ struct LeaseRelease {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn main() {
+    MONOTONIC_START.get_or_init(Instant::now);
+    if run().await.is_err() {
+        diagnostics::log_event(diagnostics::Event::Failed);
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let address: SocketAddr = std::env::var("OHMYKVM_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:8787".to_owned())
         .parse()?;
@@ -113,30 +126,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if state.public_origin.is_some() && !state.auth.lock().await.database.is_initialized()? {
         return Err("initialize the administrator over loopback HTTP before enabling TLS".into());
     }
+    configure_devices(&mut state)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let dist = std::env::var_os("OHMYKVM_WEB_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
     if !dist.join("index.html").is_file() {
-        eprintln!("Console not built. Run npm --prefix web run build to serve it here.");
+        diagnostics::log_event(diagnostics::Event::ConsoleUnavailable);
     }
     let app = build_router(state.clone(), dist);
 
     // Expiration must run even when no client sends anything, or a send stalls.
     let control = state.control.clone();
-    let watchdog = tokio::spawn(watch_deadlines(control.clone()));
+    let watchdog = tokio::spawn(watch_deadlines_observed(
+        control.clone(),
+        Some((state.diagnostics.clone(), state.video.clone())),
+    ));
     let scheme = if tls_settings.is_some() {
         "https"
     } else {
         "http"
     };
-    println!(
-        "ohmykvm simulator listening on {scheme}://{}",
-        listener.local_addr()?
-    );
+    println!("ohmykvm listening on {scheme}://{}", listener.local_addr()?);
+    diagnostics::log_event(diagnostics::Event::Started);
     let shutdown = async move {
         shutdown_signal().await;
-        *control.lock().await = Control::default();
+        diagnostics::log_event(diagnostics::Event::ShutdownRequested);
+        with_control(control, |control| control.shutdown()).await;
     };
     if let Some(settings) = tls_settings {
         tls::serve(
@@ -157,6 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await?;
     }
     watchdog.abort();
+    diagnostics::log_event(diagnostics::Event::Stopped);
     Ok(())
 }
 
@@ -201,6 +218,9 @@ fn state_with_database(
     database.save_sessions(&sessions)?;
     let _configuration_version = database.configuration_version()?;
     Ok(AppState {
+        diagnostics: Arc::new(diagnostics::Diagnostics::new(
+            *MONOTONIC_START.get_or_init(Instant::now),
+        )),
         video: video::start(),
         video_slots: Arc::new(Semaphore::new(configuration.max_video_viewers as usize)),
         socket_slots: Arc::new(Semaphore::new(
@@ -216,6 +236,8 @@ fn state_with_database(
             database,
         })),
         device: Arc::new(Mutex::new(device)),
+        hardware_capture: None,
+        discovery: None,
         login_limits: Arc::new(Mutex::new(
             RateLimiter::new(
                 std::num::NonZeroU32::new(LOGIN_RATE_CAPACITY).unwrap(),
@@ -224,6 +246,47 @@ fn state_with_database(
             .expect("login rate limiter configuration is valid"),
         )),
     })
+}
+
+fn configure_devices(state: &mut AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mode = std::env::var("OHMYKVM_DEVICE_MODE").unwrap_or_else(|_| "simulator".into());
+    match mode.as_str() {
+        "simulator" => return Ok(()),
+        "hardware" => {}
+        _ => return Err("OHMYKVM_DEVICE_MODE must be simulator or hardware".into()),
+    }
+    let path = PathBuf::from(
+        std::env::var_os("OHMYKVM_CAPTURE_SOCKET")
+            .ok_or("OHMYKVM_CAPTURE_SOCKET is required in hardware mode")?,
+    );
+    if !path.is_absolute() {
+        return Err("capture socket must be absolute".into());
+    }
+    let (frames, capture) = hardware::start(path, state.configuration.video_mode.clone());
+    state.video = frames;
+    state.hardware_capture = Some(capture);
+    let hid_path = std::env::var_os("OHMYKVM_HID_SOCKET").map(PathBuf::from);
+    if hid_path.as_ref().is_some_and(|path| !path.is_absolute()) {
+        return Err("HID socket must be absolute".into());
+    }
+    state.control = Arc::new(Mutex::new(Control::hardware(hid_path)));
+    let discovery = Arc::new(std::sync::Mutex::new(None));
+    state.discovery = Some(discovery.clone());
+    let lifetime = state.hardware_capture.as_ref().unwrap().clone();
+    let observer = kvm_agent::device::DeviceDiscovery::new(
+        kvm_agent::device::DevicePaths::new("/sys", "/dev"),
+        Instant::now(),
+    )?;
+    std::thread::Builder::new()
+        .name("ohmykvm-discovery".into())
+        .spawn(move || {
+            while Arc::strong_count(&lifetime) > 1 {
+                *discovery.lock().expect("discovery mutex poisoned") =
+                    Some(observer.snapshot(Instant::now()));
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })?;
+    Ok(())
 }
 
 fn build_router(state: AppState, dist: PathBuf) -> Router {
@@ -255,25 +318,49 @@ fn build_router(state: AppState, dist: PathBuf) -> Router {
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/status", get(auth_status))
         .route("/api/v1/auth/setup", post(setup))
-        .route(
-            "/healthz",
-            get(|| async { Json(json!({"mode":"simulator","ok":true})) }),
-        )
+        .route("/healthz", get(health))
         .fallback_service(ServeDir::new(dist))
         .layer(middleware::from_fn_with_state(state.clone(), local_only))
         .with_state(state)
 }
 
+async fn with_control<T, F>(control: Arc<Mutex<Control>>, operation: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Control) -> T + Send + 'static,
+{
+    let mut guard = control.lock_owned().await;
+    // The blocking task retains the guard even if its HTTP caller disconnects.
+    tokio::task::spawn_blocking(move || operation(&mut guard))
+        .await
+        .expect("control worker panicked")
+}
+
+#[cfg(test)]
 async fn watch_deadlines(control: Arc<Mutex<Control>>) {
+    watch_deadlines_observed(control, None).await;
+}
+
+async fn watch_deadlines_observed(
+    control: Arc<Mutex<Control>>,
+    observations: Option<(Arc<diagnostics::Diagnostics>, watch::Sender<video::Frame>)>,
+) {
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        control.lock().await.expire();
+        with_control(control.clone(), |control| control.expire()).await;
+        if let Some((diagnostics, frames)) = &observations {
+            let frame = frames.borrow();
+            diagnostics.observe(Instant::now(), frame.seq, !frame.jpeg.is_empty());
+        }
     }
 }
 
 fn error(status: StatusCode, code: &str) -> Response {
+    if code == "storage_error" {
+        diagnostics::log_event(diagnostics::Event::StorageUnavailable);
+    }
     (status, Json(json!({"error":code}))).into_response()
 }
 
@@ -630,7 +717,11 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     }
     auth.sessions
         .revoke(stored.claims.session_id, now_seconds());
-    state.control.lock().await.logout(stored.claims.session_id);
+    let session_id = stored.claims.session_id;
+    with_control(state.control.clone(), move |control| {
+        control.logout(session_id)
+    })
+    .await;
     let event = AuditEvent::new(
         now_seconds(),
         stored.claims.session_id.to_string(),
@@ -920,28 +1011,87 @@ fn now_seconds() -> u64 {
         .as_secs()
 }
 
+fn capture_status(state: &AppState) -> Option<hardware::CaptureState> {
+    state
+        .hardware_capture
+        .as_ref()
+        .map(|shared| shared.lock().expect("capture state mutex poisoned").clone())
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({
+        "ok":true,
+        "mode":if state.hardware_capture.is_some() {"hardware"} else {"simulator"},
+        "version":env!("CARGO_PKG_VERSION"),
+        "protocol_version":PROTOCOL_VERSION,
+        "configuration_schema_version":configuration::SCHEMA_VERSION,
+        "uptime_ms":state.diagnostics.uptime_ms(),
+    }))
+}
+
 async fn status(State(state): State<AppState>) -> impl IntoResponse {
-    let (hid, active) = state.control.lock().await.status();
+    let control = state.control.lock().await;
+    let (hid, active) = control.status();
+    let hid_diagnostics = control.device_diagnostics();
+    drop(control);
     let device = state.device.lock().await.snapshot();
+    let mut device = serde_json::to_value(device).expect("device snapshot must serialize");
+    device["source"] = json!("independent_fake_device_model");
+    let capture = capture_status(&state);
+    let video = if let Some(capture) = &capture {
+        json!({"source":"capture-agent", "seq":state.video.borrow().seq,
+            "width":capture.mode.width, "height":capture.mode.height, "fps":capture.mode.fps,
+            "fps_source":"negotiated_mode",
+            "viewers":state.video.receiver_count(), "state":capture.capability.state,
+            "reason":capture.capability.reason, "metrics":capture.metrics})
+    } else {
+        json!({"source":"generated", "seq":state.video.borrow().seq,
+            "width":video::WIDTH, "height":video::HEIGHT, "fps":video::FPS,
+            "fps_source":"configured_simulator",
+            "viewers":state.video.receiver_count(), "state":"available"})
+    };
+    let discovery = state
+        .discovery
+        .as_ref()
+        .and_then(|shared| shared.lock().expect("discovery mutex poisoned").clone());
+    let diagnostics = state.diagnostics.clone();
+    let mut diagnostics = tokio::task::spawn_blocking(move || diagnostics.snapshot())
+        .await
+        .expect("diagnostics worker panicked");
+    diagnostics["hid_agent"] = hid_diagnostics;
+    diagnostics["capture_agent"] = json!({
+        "last_failure":capture.as_ref().and_then(|capture| capture.last_failure.as_ref()).map(|(reason, at)| json!({"reason":reason,"age_ms":at.elapsed().as_millis()})),
+    });
     Json(json!({
         "protocol_version": PROTOCOL_VERSION,
-        "mode": "simulator",
-        "video": {"source": "generated", "seq": state.video.borrow().seq, "width": video::WIDTH, "height": video::HEIGHT, "fps": video::FPS, "viewers": state.video.receiver_count()},
-        "hid": hid,
+        "mode": if capture.is_some() {"hardware"} else {"simulator"},
+        "diagnostics":diagnostics,
+        "video": video, "hid": hid,
         "lease": {"active":active, "ttl_ms":LEASE_TTL.as_millis()},
-        "device": device,
+        "device": if capture.is_some() {json!(discovery)} else {device},
     }))
 }
 
 async fn capabilities(State(state): State<AppState>) -> impl IntoResponse {
-    let capabilities = state.device.lock().await.capabilities();
+    let mut capabilities = state.device.lock().await.capabilities();
+    let capture = capture_status(&state);
+    if let Some(capture) = &capture {
+        capabilities.video = capture.capability.clone();
+        capabilities.audio = kvm_protocol::Capability::unavailable(
+            kvm_protocol::DeviceState::Unknown,
+            "unsupported",
+        );
+        capabilities.hid = state.control.lock().await.hid_capability();
+        capabilities.power = kvm_protocol::Capability::unavailable(
+            kvm_protocol::DeviceState::Unknown,
+            "disabled_by_default",
+        );
+    }
     Json(json!({
         "protocol_version": PROTOCOL_VERSION,
-        "mode": "simulator",
-        "video": capabilities.video,
-        "audio": capabilities.audio,
-        "hid": capabilities.hid,
-        "power": capabilities.power,
+        "mode": if capture.is_some() {"hardware"} else {"simulator"},
+        "video": capabilities.video, "audio": capabilities.audio,
+        "hid": capabilities.hid, "power": capabilities.power,
     }))
 }
 
@@ -953,11 +1103,10 @@ async fn acquire_lease(
     if let Err(auth_error) = session.role.authorize(Permission::Control) {
         return error(StatusCode::FORBIDDEN, &auth_error.to_string());
     }
-    match state
-        .control
-        .lock()
-        .await
-        .acquire(session.id, request.connection_id)
+    match with_control(state.control.clone(), move |control| {
+        control.acquire(session.id, request.connection_id)
+    })
+    .await
     {
         Ok(id) => (
             StatusCode::CREATED,
@@ -965,6 +1114,7 @@ async fn acquire_lease(
         )
             .into_response(),
         Err("control_busy") => error(StatusCode::CONFLICT, "control_busy"),
+        Err("hid_unavailable") => error(StatusCode::SERVICE_UNAVAILABLE, "hid_unavailable"),
         Err(code) => error(StatusCode::NOT_FOUND, code),
     }
 }
@@ -977,11 +1127,10 @@ async fn release_lease(
     if let Err(auth_error) = session.role.authorize(Permission::Control) {
         return error(StatusCode::FORBIDDEN, &auth_error.to_string());
     }
-    if state
-        .control
-        .lock()
-        .await
-        .relinquish(session.id, request.lease_id)
+    if with_control(state.control.clone(), move |control| {
+        control.relinquish(session.id, request.lease_id)
+    })
+    .await
     {
         StatusCode::NO_CONTENT.into_response()
     } else {
@@ -1016,6 +1165,7 @@ async fn control_socket(mut socket: WebSocket, state: AppState, session: Session
         INPUT_RATE_REFILL,
     )
     .expect("input rate limiter configuration is valid");
+    let mut last_rejection_audit = None::<Instant>;
     if send(&mut socket, ready).await {
         loop {
             let reply = tokio::select! {
@@ -1030,19 +1180,31 @@ async fn control_socket(mut socket: WebSocket, state: AppState, session: Session
                         if !input_limits.allow("connection", monotonic_now()) {
                             json!({"type":"input_error","error":"rate_limited"})
                         } else {
-                            state.control.lock().await.input(id, &text)
+                            let text = text.to_string();
+                            with_control(state.control.clone(), move |control| control.input(id, &text)).await
                         }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => continue,
                     _ => break,
                 }
             };
+            if reply["type"] == "input_error"
+                && last_rejection_audit.is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+            {
+                last_rejection_audit = Some(Instant::now());
+                // Record only fixed metadata. Neither input contents nor client
+                // identifiers or supplied error strings enter the audit record.
+                let event =
+                    AuditEvent::new(now_seconds(), session.id.to_string(), "input", "denied");
+                let _ =
+                    with_auth(state.auth.clone(), move |auth| auth.database.audit(&event)).await;
+            }
             if !send(&mut socket, reply).await {
                 break;
             }
         }
     }
-    state.control.lock().await.disconnect(id);
+    with_control(state.control.clone(), move |control| control.disconnect(id)).await;
 }
 
 async fn send(socket: &mut WebSocket, reply: Value) -> bool {
@@ -1060,6 +1222,9 @@ async fn video_stream(
     State(state): State<AppState>,
     Extension(session): Extension<Session>,
 ) -> Response {
+    if state.hardware_capture.is_some() && state.video.borrow().jpeg.is_empty() {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
+    }
     let Ok(slot) = state.video_slots.clone().try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "connection_limit");
     };

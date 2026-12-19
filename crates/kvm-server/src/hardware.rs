@@ -1,0 +1,255 @@
+//! Production capture bridge. Offline state never falls back to generated video.
+use crate::video::Frame;
+use axum::body::Bytes;
+use kvm_agent::{CaptureMetrics, capture_transport::CaptureClient};
+use kvm_protocol::{Capability, DeviceState, VideoCapability, VideoMode};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+#[derive(Clone)]
+pub struct CaptureState {
+    pub capability: Capability<VideoCapability>,
+    pub metrics: CaptureMetrics,
+    pub mode: VideoMode,
+    pub last_failure: Option<(String, Instant)>,
+}
+impl CaptureState {
+    fn offline(mode: VideoMode) -> Self {
+        Self {
+            capability: Capability::unavailable(DeviceState::Offline, "capture_agent_unavailable"),
+            metrics: CaptureMetrics::default(),
+            mode,
+            last_failure: Some(("capture_agent_unavailable".into(), Instant::now())),
+        }
+    }
+
+    fn update_capability(&mut self, capability: Capability<VideoCapability>) {
+        if self.capability.state != capability.state || self.capability.reason != capability.reason
+        {
+            if capability.state != DeviceState::Available {
+                self.last_failure = Some((
+                    capability
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "capture_unavailable".into()),
+                    Instant::now(),
+                ));
+            }
+            crate::diagnostics::log_event(crate::diagnostics::Event::CaptureStateChanged);
+        }
+        self.capability = capability;
+    }
+}
+
+pub fn start(path: PathBuf, mode: VideoMode) -> (watch::Sender<Frame>, Arc<Mutex<CaptureState>>) {
+    let expected_mode = mode.clone();
+    let state = Arc::new(Mutex::new(CaptureState::offline(mode)));
+    let shared = state.clone();
+    let (sender, receiver) = watch::channel(Frame {
+        jpeg: Bytes::new(),
+        seq: 0,
+    });
+    drop(receiver);
+    let frames = sender.clone();
+    thread::Builder::new()
+        .name("ohmykvm-capture-client".into())
+        .spawn(move || {
+            let mut client = None;
+            let mut sequence = 0u64;
+            let mut last_frame = None::<Instant>;
+            while frames.sender_count() > 1 || frames.receiver_count() > 0 {
+                if client.is_none() {
+                    client = CaptureClient::connect(&path).ok();
+                }
+                if let Some(connection) = client.as_mut() {
+                    match connection.read_frame() {
+                        Ok((header, jpeg)) => {
+                            if header.mode != expected_mode {
+                                client = None;
+                                last_frame = None;
+                                shared
+                                    .lock()
+                                    .expect("capture state mutex poisoned")
+                                    .update_capability(Capability::unavailable(
+                                        DeviceState::Degraded,
+                                        "capture_mode_mismatch",
+                                    ));
+                                clear(&frames, sequence);
+                                thread::sleep(Duration::from_millis(250));
+                                continue;
+                            }
+                            let available = header.capability.state == DeviceState::Available;
+                            {
+                                let mut state =
+                                    shared.lock().expect("capture state mutex poisoned");
+                                state.update_capability(header.capability);
+                                state.metrics = header.metrics;
+                                state.mode = header.mode;
+                            }
+                            if !jpeg.is_empty() && available {
+                                // Server sequence stays monotonic across agent reconnects.
+                                last_frame = Some(Instant::now());
+                                sequence = sequence.saturating_add(1);
+                                frames.send_replace(Frame {
+                                    jpeg: Bytes::from(jpeg),
+                                    seq: sequence,
+                                });
+                            } else if !available {
+                                last_frame = None;
+                                clear(&frames, sequence);
+                            } else if last_frame
+                                .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
+                            {
+                                shared
+                                    .lock()
+                                    .expect("capture state mutex poisoned")
+                                    .update_capability(Capability::unavailable(
+                                        DeviceState::Degraded,
+                                        "frame_timeout",
+                                    ));
+                                clear(&frames, sequence);
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            client = None;
+                            last_frame = None;
+                        }
+                    }
+                }
+                shared
+                    .lock()
+                    .expect("capture state mutex poisoned")
+                    .update_capability(Capability::unavailable(
+                        DeviceState::Offline,
+                        "capture_agent_unavailable",
+                    ));
+                clear(&frames, sequence);
+                thread::sleep(Duration::from_millis(250));
+            }
+        })
+        .expect("capture bridge thread must start");
+    (sender, state)
+}
+fn clear(frames: &watch::Sender<Frame>, sequence: u64) {
+    if !frames.borrow().jpeg.is_empty() {
+        frames.send_replace(Frame {
+            jpeg: Bytes::new(),
+            seq: sequence,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvm_agent::{
+        AgentError,
+        capture::{CaptureBackend, CapturedFrame},
+        capture_transport::CaptureRuntime,
+    };
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    struct Backend {
+        offline: Arc<AtomicBool>,
+        mode: VideoMode,
+        metrics: CaptureMetrics,
+    }
+    impl CaptureBackend for Backend {
+        fn mode(&self) -> &VideoMode {
+            &self.mode
+        }
+        fn metrics(&self) -> &CaptureMetrics {
+            &self.metrics
+        }
+        fn capability(&self) -> Capability<VideoCapability> {
+            if self.offline.load(Ordering::Relaxed) {
+                Capability::unavailable(DeviceState::Offline, "unplugged")
+            } else {
+                Capability::available(VideoCapability {
+                    transport: "fixture".into(),
+                    modes: vec![self.mode.clone()],
+                })
+            }
+        }
+        fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
+            if self.offline.load(Ordering::Relaxed) {
+                return Err(AgentError::Offline);
+            }
+            self.metrics.frames += 1;
+            self.metrics.last_frame_at_ms = Some(self.metrics.frames);
+            Ok(Some(CapturedFrame {
+                jpeg: vec![
+                    0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 2, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8,
+                    1, 1, 0, 0, 63, 0, 1, 0xff, 0xd9,
+                ],
+                sequence: self.metrics.frames,
+                captured_at: now,
+            }))
+        }
+    }
+    #[test]
+    fn bridge_clears_stale_video_on_agent_failure_and_recovers_with_new_sequence() {
+        let root = std::path::Path::new("/tmp").join(format!("kb-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = root.join("video.sock");
+        let offline = Arc::new(AtomicBool::new(false));
+        let flag = offline.clone();
+        let mode = VideoMode {
+            pixel_format: "MJPG".into(),
+            width: 2,
+            height: 2,
+            fps: 10,
+        };
+        let backend_mode = mode.clone();
+        let runtime = CaptureRuntime::start(&socket, move || {
+            if flag.load(Ordering::Relaxed) {
+                Err(AgentError::Offline)
+            } else {
+                Ok(Backend {
+                    offline: flag.clone(),
+                    mode: backend_mode.clone(),
+                    metrics: CaptureMetrics::default(),
+                })
+            }
+        })
+        .unwrap();
+        let (frames, state) = start(socket, mode);
+        let wait_for = |condition: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !condition() {
+                assert!(
+                    began.elapsed() < Duration::from_secs(5),
+                    "bridge state stalled"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&|| !frames.borrow().jpeg.is_empty());
+        let first = frames.borrow().seq;
+        offline.store(true, Ordering::Relaxed);
+        wait_for(&|| frames.borrow().jpeg.is_empty());
+        assert_ne!(
+            state.lock().unwrap().capability.state,
+            DeviceState::Available
+        );
+        offline.store(false, Ordering::Relaxed);
+        wait_for(&|| !frames.borrow().jpeg.is_empty());
+        assert!(frames.borrow().seq > first);
+        assert!(state.lock().unwrap().last_failure.is_some());
+        runtime.shutdown().unwrap();
+        wait_for(&|| frames.borrow().jpeg.is_empty());
+        drop(frames);
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
