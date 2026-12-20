@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button } from './components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card'
+import { Input } from './components/ui/input'
+import { Label } from './components/ui/label'
+import { Select } from './components/ui/select'
 
 type Role = 'admin' | 'operator' | 'viewer'
 type User = { id: string; username: string; role: Role }
@@ -34,9 +39,9 @@ function passwordValid(value: string) {
 }
 
 function Roles({ value, onChange }: { value: Role; onChange: (role: Role) => void }) {
-  return <select value={value} onChange={event => onChange(event.target.value as Role)}>
+  return <Select value={value} onChange={event => onChange(event.target.value as Role)}>
     {Object.entries(roleNames).map(([role, name]) => <option key={role} value={role}>{name}</option>)}
-  </select>
+  </Select>
 }
 
 export default function AdminSettings({ onClose, onSessionEnd }: {
@@ -174,60 +179,63 @@ export default function AdminSettings({ onClose, onSessionEnd }: {
     }
   }
 
-  return <main className="workspace admin-settings">
-    <div className="heading admin-heading"><h1 ref={heading} tabIndex={-1}>设置与用户管理</h1>
-      <button onClick={onClose}>返回控制台</button></div>
-    <p className="admin-intro">管理期间已停止键鼠输入并归还控制权。</p>
-    <section className="panel admin-panel" aria-labelledby="configuration-heading">
-      <h2 id="configuration-heading">服务设置</h2>
-      {restart && <p className="admin-banner" role="status">有待生效的设置，需要重启服务。{activeRevision !== undefined && `当前运行版本 ${activeRevision}，已保存版本 ${configuration?.revision}。`}</p>}
+  return <main className="mx-auto w-[min(1050px,94%)] pb-9">
+    <div className="my-6 flex flex-wrap items-center justify-between gap-4 sm:my-7"><h1 className="text-2xl font-semibold tracking-tight text-slate-100" ref={heading} tabIndex={-1}>设置与用户管理</h1>
+      <Button variant="outline" onClick={onClose}>返回控制台</Button></div>
+    <p className="mb-5 text-sm text-slate-400">管理期间已停止键鼠输入并归还控制权。</p>
+    <Card className="mb-5" aria-labelledby="configuration-heading">
+      <CardHeader><CardTitle id="configuration-heading">服务设置</CardTitle><CardDescription>调整会话、视频连接和审计保留的运行边界。</CardDescription></CardHeader>
+      <CardContent>
+      {restart && <p className="mb-4 rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-300" role="status">有待生效的设置，需要重启服务。{activeRevision !== undefined && `当前运行版本 ${activeRevision}，已保存版本 ${configuration?.revision}。`}</p>}
       {configuration && draft ? <form onSubmit={save} noValidate>
-        <div className="settings-grid">{fields.map(([field, label, minimum, maximum]) => <label key={field}>
-          {label}<input type="number" min={minimum} max={maximum} step={1} required value={draft[field]}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">{fields.map(([field, label, minimum, maximum]) => <Label className="grid gap-1.5" key={field}>
+          {label}<Input type="number" min={minimum} max={maximum} step={1} required value={draft[field]}
             disabled={pending} onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
-          <small>{minimum}–{maximum}</small></label>)}</div>
-        <p className="fixed-video">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {configuration.video_mode.fps} FPS</p>
-        <button type="submit" disabled={pending}>保存设置</button>
+          <small className="text-xs text-slate-500">{minimum}–{maximum}</small></Label>)}</div>
+        <p className="my-4 text-sm text-slate-400">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {configuration.video_mode.fps} FPS</p>
+        <Button type="submit" disabled={pending}>保存设置</Button>
       </form> : !configError && <p role="status">正在读取设置</p>}
-      {configError && <p role="alert">{configError}</p>}
-      {configNotice && <p role="status">{configNotice}</p>}
-    </section>
-    <section className="panel admin-panel" aria-labelledby="users-heading">
-      <h2 id="users-heading">用户管理</h2>
-      <p>更改角色、密码或删除账号会撤销该用户的现有会话。至少保留一位管理员。</p>
-      {usersLoaded ? <ul className="admin-users">{users.map(user => <li key={user.id}>
-        <div><strong>{user.username}</strong><span>{roleNames[user.role]}</span></div>
-        <div className="admin-actions"><button disabled={pending} aria-label={`编辑用户 ${user.username}`}
-          onClick={() => { setEditing(user); setDeleting(null); setEditPassword('') }}>编辑</button>
-          <button disabled={pending} aria-label={`删除用户 ${user.username}`}
-            onClick={() => { setDeleting(user); setEditing(null); setEditPassword('') }}>删除</button></div>
+      {configError && <p className="mt-3 text-sm text-rose-300" role="alert">{configError}</p>}
+      {configNotice && <p className="mt-3 text-sm text-emerald-300" role="status">{configNotice}</p>}
+      </CardContent>
+    </Card>
+    <Card aria-labelledby="users-heading">
+      <CardHeader><CardTitle id="users-heading">用户管理</CardTitle><CardDescription>更改角色、密码或删除账号会撤销该用户的现有会话。至少保留一位管理员。</CardDescription></CardHeader>
+      <CardContent>
+      {usersLoaded ? <ul className="my-4 divide-y divide-slate-800/80">{users.map(user => <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={user.id}>
+        <div className="grid gap-1"><strong>{user.username}</strong><span className="text-xs text-slate-400">{roleNames[user.role]}</span></div>
+        <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={pending} aria-label={`编辑用户 ${user.username}`}
+          onClick={() => { setEditing(user); setDeleting(null); setEditPassword('') }}>编辑</Button>
+          <Button variant="destructive" size="sm" disabled={pending} aria-label={`删除用户 ${user.username}`}
+            onClick={() => { setDeleting(user); setEditing(null); setEditPassword('') }}>删除</Button></div>
       </li>)}</ul> : !userError && <p role="status">正在读取用户</p>}
-      {editing && <form className="admin-user-form" onSubmit={event => void changeUser('update', event)}>
+      {editing && <form className="mt-5 grid gap-3 border-t border-slate-800/80 pt-5" onSubmit={event => void changeUser('update', event)}>
         <h3>编辑用户 {editing.username}</h3>
-        <label>用户角色<Roles value={editing.role} onChange={value => setEditing({ ...editing, role: value })} /></label>
-        <label>新密码<input type="password" autoComplete="new-password" value={editPassword} disabled={pending}
-          onChange={event => setEditPassword(event.target.value)} /></label>
-        <p>留空保留现有密码，修改时须为 12–1024 字节。</p>
-        <div className="admin-actions"><button type="submit" disabled={pending}>保存用户</button>
-          <button type="button" disabled={pending} onClick={() => { setEditing(null); setEditPassword('') }}>取消编辑</button></div>
+        <Label className="grid gap-1.5">用户角色<Roles value={editing.role} onChange={value => setEditing({ ...editing, role: value })} /></Label>
+        <Label className="grid gap-1.5">新密码<Input type="password" autoComplete="new-password" value={editPassword} disabled={pending}
+          onChange={event => setEditPassword(event.target.value)} /></Label>
+        <p className="text-sm text-slate-400">留空保留现有密码，修改时须为 12–1024 字节。</p>
+        <div className="flex flex-wrap gap-2"><Button type="submit" disabled={pending}>保存用户</Button>
+          <Button variant="outline" type="button" disabled={pending} onClick={() => { setEditing(null); setEditPassword('') }}>取消编辑</Button></div>
       </form>}
-      {deleting && <div className="delete-confirm" role="group" aria-label="确认删除用户">
+      {deleting && <div className="mt-5 rounded-md border border-rose-500/60 bg-rose-950/30 p-4" role="group" aria-label="确认删除用户">
         <p>确认删除用户 {deleting.username}？该用户的会话将被撤销。</p>
-        <div className="admin-actions"><button className="release" disabled={pending} onClick={() => void changeUser('delete')}>确认删除</button>
-          <button disabled={pending} onClick={() => setDeleting(null)}>取消删除</button></div>
+        <div className="mt-3 flex flex-wrap gap-2"><Button variant="destructive" disabled={pending} onClick={() => void changeUser('delete')}>确认删除</Button>
+          <Button variant="outline" disabled={pending} onClick={() => setDeleting(null)}>取消删除</Button></div>
       </div>}
-      <form className="admin-user-form" onSubmit={event => void changeUser('create', event)}>
+      <form className="mt-5 grid gap-3 border-t border-slate-800/80 pt-5" onSubmit={event => void changeUser('create', event)}>
         <h3>创建用户</h3>
-        <div className="settings-grid"><label>新用户账号<input autoComplete="off" required maxLength={64}
-          value={username} disabled={pending} onChange={event => setUsername(event.target.value)} /></label>
-          <label>初始密码<input type="password" autoComplete="new-password" required value={password}
-            disabled={pending} onChange={event => setPassword(event.target.value)} /></label>
-          <label>新用户角色<Roles value={role} onChange={setRole} /></label></div>
-        <p>密码长度为 12–1024 字节。</p>
-        <button type="submit" disabled={pending || !usersLoaded}>创建用户</button>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Label className="grid gap-1.5">新用户账号<Input autoComplete="off" required maxLength={64}
+          value={username} disabled={pending} onChange={event => setUsername(event.target.value)} /></Label>
+          <Label className="grid gap-1.5">初始密码<Input type="password" autoComplete="new-password" required value={password}
+            disabled={pending} onChange={event => setPassword(event.target.value)} /></Label>
+          <Label className="grid gap-1.5">新用户角色<Roles value={role} onChange={setRole} /></Label></div>
+        <p className="text-sm text-slate-400">密码长度为 12–1024 字节。</p>
+        <Button className="w-fit" type="submit" disabled={pending || !usersLoaded}>创建用户</Button>
       </form>
-      {userError && <p role="alert">{userError}</p>}
-      {userNotice && <p role="status">{userNotice}</p>}
-    </section>
+      {userError && <p className="mt-3 text-sm text-rose-300" role="alert">{userError}</p>}
+      {userNotice && <p className="mt-3 text-sm text-emerald-300" role="status">{userNotice}</p>}
+      </CardContent>
+    </Card>
   </main>
 }
