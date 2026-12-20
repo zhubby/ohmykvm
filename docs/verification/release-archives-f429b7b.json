@@ -1,0 +1,41 @@
+[
+  {
+    "platform": "ubuntu-24.04-arm",
+    "artifact_zip_sha256": "aee3111cb9fa7ea3883aa7f7b7ee43243ba5ea03e0ced733ce111632dedefdfc",
+    "archive_sha256": "45ce2dcc6281902e1eab3a0b6a579ab7390abdb167c8ec7bb0cf12294fb5de6f",
+    "archive_bytes": 5446049,
+    "files": 371,
+    "source_commit": "f429b7b6db6735a81dc0889c5d78306c16bb7b9b",
+    "source_dirty": false,
+    "target": "aarch64-linux",
+    "hardware_verified": false,
+    "ci_run": "50520210468",
+    "verified_archive": true
+  },
+  {
+    "platform": "macos-latest",
+    "artifact_zip_sha256": "afb1312ec9f89b8c2e24cf09b6f5ba6b4469bb5e9acf09a8335f44e1592c09bf",
+    "archive_sha256": "c7a8dc91181c0af71176b44b339961d6489ccd49accfc70170492b91df827ccd",
+    "archive_bytes": 5018265,
+    "files": 371,
+    "source_commit": "f429b7b6db6735a81dc0889c5d78306c16bb7b9b",
+    "source_dirty": false,
+    "target": "arm64-darwin",
+    "hardware_verified": false,
+    "ci_run": "50520210468",
+    "verified_archive": true
+  },
+  {
+    "platform": "ubuntu-latest",
+    "artifact_zip_sha256": "215cf543b21e769a4ecdf37ffd8dc01515141a0b5271258a58c8492b169210dd",
+    "archive_sha256": "ba9f3bd3744a1376ad6b9ea12fbedbb1f270921019929eeacb14c689c3a4c207",
+    "archive_bytes": 5579185,
+    "files": 371,
+    "source_commit": "f429b7b6db6735a81dc0889c5d78306c16bb7b9b",
+    "source_dirty": false,
+    "target": "x86_64-linux",
+    "hardware_verified": false,
+    "ci_run": "50520210468",
+    "verified_archive": true
+  }
+]

@@ -1,0 +1,4 @@
+final candidate commit=f429b7b6db6735a81dc0889c5d78306c16bb7b9
+final ci run=50520210468 status=success linux-x86_64=success linux-aarch64=success macos=success
+final endurance=28800s binary_sha256=525685f41f29030d26e27e57c72246f72ca8630d839d892f257d0c733cc0ee1f rotations=7
+final archives=371-files each, all source_dirty=false, hardware_verified=false
