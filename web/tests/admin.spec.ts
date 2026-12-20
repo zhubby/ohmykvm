@@ -182,3 +182,14 @@ test('管理请求失去授权后结束会话', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '本机登录' })).toBeVisible()
   await expect(page.getByRole('heading', { name: '设置与用户管理' })).toHaveCount(0)
 })
+
+
+test('平板宽度的管理员导航与控制台不溢出', async ({ page }) => {
+  await mockConsole(page)
+  for (const width of [620, 621, 768, 850, 1024]) {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('button', { name: '设置与用户', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `width ${width}`).toBe(true)
+  }
+})

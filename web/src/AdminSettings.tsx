@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Pencil, Plus, Save, Settings2, ShieldCheck, Trash2, UserRound, Users } from 'lucide-react'
+import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card'
 import { Input } from './components/ui/input'
@@ -179,63 +181,88 @@ export default function AdminSettings({ onClose, onSessionEnd }: {
     }
   }
 
-  return <main className="mx-auto w-[min(1050px,94%)] pb-9">
-    <div className="my-6 flex flex-wrap items-center justify-between gap-4 sm:my-7"><h1 className="text-2xl font-semibold tracking-tight text-slate-100" ref={heading} tabIndex={-1}>设置与用户管理</h1>
-      <Button variant="outline" onClick={onClose}>返回控制台</Button></div>
-    <p className="mb-5 text-sm text-slate-400">管理期间已停止键鼠输入并归还控制权。</p>
-    <Card className="mb-5" aria-labelledby="configuration-heading">
-      <CardHeader><CardTitle id="configuration-heading">服务设置</CardTitle><CardDescription>调整会话、视频连接和审计保留的运行边界。</CardDescription></CardHeader>
-      <CardContent>
-      {restart && <p className="mb-4 rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-300" role="status">有待生效的设置，需要重启服务。{activeRevision !== undefined && `当前运行版本 ${activeRevision}，已保存版本 ${configuration?.revision}。`}</p>}
-      {configuration && draft ? <form onSubmit={save} noValidate>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">{fields.map(([field, label, minimum, maximum]) => <Label className="grid gap-1.5" key={field}>
-          {label}<Input type="number" min={minimum} max={maximum} step={1} required value={draft[field]}
-            disabled={pending} onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
-          <small className="text-xs text-slate-500">{minimum}–{maximum}</small></Label>)}</div>
-        <p className="my-4 text-sm text-slate-400">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {configuration.video_mode.fps} FPS</p>
-        <Button type="submit" disabled={pending}>保存设置</Button>
-      </form> : !configError && <p role="status">正在读取设置</p>}
-      {configError && <p className="mt-3 text-sm text-rose-300" role="alert">{configError}</p>}
-      {configNotice && <p className="mt-3 text-sm text-emerald-300" role="status">{configNotice}</p>}
-      </CardContent>
-    </Card>
-    <Card aria-labelledby="users-heading">
-      <CardHeader><CardTitle id="users-heading">用户管理</CardTitle><CardDescription>更改角色、密码或删除账号会撤销该用户的现有会话。至少保留一位管理员。</CardDescription></CardHeader>
-      <CardContent>
-      {usersLoaded ? <ul className="my-4 divide-y divide-slate-800/80">{users.map(user => <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={user.id}>
-        <div className="grid gap-1"><strong>{user.username}</strong><span className="text-xs text-slate-400">{roleNames[user.role]}</span></div>
-        <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={pending} aria-label={`编辑用户 ${user.username}`}
-          onClick={() => { setEditing(user); setDeleting(null); setEditPassword('') }}>编辑</Button>
-          <Button variant="destructive" size="sm" disabled={pending} aria-label={`删除用户 ${user.username}`}
-            onClick={() => { setDeleting(user); setEditing(null); setEditPassword('') }}>删除</Button></div>
-      </li>)}</ul> : !userError && <p role="status">正在读取用户</p>}
-      {editing && <form className="mt-5 grid gap-3 border-t border-slate-800/80 pt-5" onSubmit={event => void changeUser('update', event)}>
-        <h3>编辑用户 {editing.username}</h3>
-        <Label className="grid gap-1.5">用户角色<Roles value={editing.role} onChange={value => setEditing({ ...editing, role: value })} /></Label>
-        <Label className="grid gap-1.5">新密码<Input type="password" autoComplete="new-password" value={editPassword} disabled={pending}
-          onChange={event => setEditPassword(event.target.value)} /></Label>
-        <p className="text-sm text-slate-400">留空保留现有密码，修改时须为 12–1024 字节。</p>
-        <div className="flex flex-wrap gap-2"><Button type="submit" disabled={pending}>保存用户</Button>
-          <Button variant="outline" type="button" disabled={pending} onClick={() => { setEditing(null); setEditPassword('') }}>取消编辑</Button></div>
-      </form>}
-      {deleting && <div className="mt-5 rounded-md border border-rose-500/60 bg-rose-950/30 p-4" role="group" aria-label="确认删除用户">
-        <p>确认删除用户 {deleting.username}？该用户的会话将被撤销。</p>
-        <div className="mt-3 flex flex-wrap gap-2"><Button variant="destructive" disabled={pending} onClick={() => void changeUser('delete')}>确认删除</Button>
-          <Button variant="outline" disabled={pending} onClick={() => setDeleting(null)}>取消删除</Button></div>
-      </div>}
-      <form className="mt-5 grid gap-3 border-t border-slate-800/80 pt-5" onSubmit={event => void changeUser('create', event)}>
-        <h3>创建用户</h3>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Label className="grid gap-1.5">新用户账号<Input autoComplete="off" required maxLength={64}
-          value={username} disabled={pending} onChange={event => setUsername(event.target.value)} /></Label>
-          <Label className="grid gap-1.5">初始密码<Input type="password" autoComplete="new-password" required value={password}
-            disabled={pending} onChange={event => setPassword(event.target.value)} /></Label>
-          <Label className="grid gap-1.5">新用户角色<Roles value={role} onChange={setRole} /></Label></div>
-        <p className="text-sm text-slate-400">密码长度为 12–1024 字节。</p>
-        <Button className="w-fit" type="submit" disabled={pending || !usersLoaded}>创建用户</Button>
-      </form>
-      {userError && <p className="mt-3 text-sm text-rose-300" role="alert">{userError}</p>}
-      {userNotice && <p className="mt-3 text-sm text-emerald-300" role="status">{userNotice}</p>}
-      </CardContent>
-    </Card>
+  return <main className="admin-page mx-auto w-[min(1280px,94%)] pb-10">
+    <div className="mb-6 mt-7 flex flex-wrap items-end justify-between gap-5 border-b border-[#354852] pb-6 sm:mt-10">
+      <div>
+        <p className="mb-3 flex items-center gap-2 font-mono text-[10px] font-medium tracking-[0.2em] text-[#57f3e7]"><Settings2 size={13} aria-hidden="true" />SYSTEM ADMINISTRATION</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-[#f5f9fb] sm:text-3xl" ref={heading} tabIndex={-1}>设置与用户管理</h1>
+        <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-[#a8bdc8]"><ShieldCheck size={15} className="mt-1 text-[#57f3e7]" aria-hidden="true" />管理期间已停止键鼠输入并归还控制权。</p>
+      </div>
+      <Button variant="outline" onClick={onClose}><ArrowLeft size={15} aria-hidden="true" />返回控制台</Button>
+    </div>
+
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+      <Card aria-labelledby="configuration-heading">
+        <CardHeader>
+          <p className="flex items-center gap-2 font-mono text-[10px] tracking-[0.16em] text-[#8ea7b4]"><span className="text-[#57f3e7]">01</span><ChevronRight size={11} aria-hidden="true" />CONFIGURATION</p>
+          <CardTitle id="configuration-heading">服务设置</CardTitle>
+          <CardDescription>调整会话、视频连接和审计保留的运行边界。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {restart && <p className="mb-5 flex items-start gap-2 rounded-md border border-[#f2c574]/45 bg-[#30271a] p-3 text-sm leading-6 text-[#f6d08d]" role="status"><CircleAlert size={16} className="mt-1" aria-hidden="true" /><span>有待生效的设置，需要重启服务。{activeRevision !== undefined && `当前运行版本 ${activeRevision}，已保存版本 ${configuration?.revision}。`}</span></p>}
+          {configuration && draft ? <form onSubmit={save} noValidate>
+            <div className="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">{fields.map(([field, label, minimum, maximum]) => <Label className="grid min-w-0 gap-2" key={field}>
+              {label}<Input className="font-mono" type="number" min={minimum} max={maximum} step={1} required value={draft[field]}
+                disabled={pending} onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
+              <small className="font-mono text-[11px] font-normal text-[#90a7b4]">{minimum}–{maximum}</small>
+            </Label>)}</div>
+            <p className="my-6 rounded-md border border-[#354852] bg-[#080f14] px-3 py-3 font-mono text-xs leading-6 text-[#b6cad4]">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {configuration.video_mode.fps} FPS</p>
+            <Button type="submit" disabled={pending}><Save size={15} aria-hidden="true" />保存设置</Button>
+          </form> : !configError && <p className="text-sm text-[#a8bdc8]" role="status">正在读取设置</p>}
+          {configError && <p className="mt-4 rounded-md border border-[#ff8a80]/40 bg-[#351c22] p-3 text-sm leading-6 text-[#ffb1aa]" role="alert">{configError}</p>}
+          {configNotice && <p className="mt-4 flex items-start gap-2 rounded-md border border-[#57f3e7]/40 bg-[#0e2a2b] p-3 text-sm leading-6 text-[#8df5e6]" role="status"><Check size={16} className="mt-1" aria-hidden="true" />{configNotice}</p>}
+        </CardContent>
+      </Card>
+
+      <Card aria-labelledby="users-heading">
+        <CardHeader>
+          <p className="flex items-center gap-2 font-mono text-[10px] tracking-[0.16em] text-[#8ea7b4]"><span className="text-[#57f3e7]">02</span><ChevronRight size={11} aria-hidden="true" />ACCESS CONTROL</p>
+          <div className="flex items-center justify-between gap-3"><CardTitle id="users-heading">用户管理</CardTitle><Users size={18} className="text-[#57f3e7]" aria-hidden="true" /></div>
+          <CardDescription>更改角色、密码或删除账号会撤销该用户的现有会话。至少保留一位管理员。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {usersLoaded ? <ul className="divide-y divide-[#354852] border-y border-[#354852]">{users.map(user => <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={user.id}>
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-md border border-[#354852] bg-[#080f14] text-[#91b6c6]"><UserRound size={18} aria-hidden="true" /></span>
+              <div className="grid min-w-0 gap-1.5"><strong className="break-all text-sm font-medium text-[#f5f9fb]">{user.username}</strong><Badge className="w-fit border-[#425863] bg-[#1a2a33] text-[#b6cad4]">{roleNames[user.role]}</Badge></div>
+            </div>
+            <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={pending} aria-label={`编辑用户 ${user.username}`}
+              onClick={() => { setEditing(user); setDeleting(null); setEditPassword('') }}><Pencil size={12} aria-hidden="true" />编辑</Button>
+              <Button variant="destructive" size="sm" disabled={pending} aria-label={`删除用户 ${user.username}`}
+                onClick={() => { setDeleting(user); setEditing(null); setEditPassword('') }}><Trash2 size={12} aria-hidden="true" />删除</Button>
+            </div>
+          </li>)}</ul> : !userError && <p className="text-sm text-[#a8bdc8]" role="status">正在读取用户</p>}
+
+          {editing && <form className="mt-5 grid gap-4 rounded-md border border-[#57f3e7]/45 bg-[#080f14] p-4" onSubmit={event => void changeUser('update', event)}>
+            <h3 className="break-all text-sm font-semibold text-[#f5f9fb]">编辑用户 {editing.username}</h3>
+            <Label className="grid gap-2">用户角色<Roles value={editing.role} onChange={value => setEditing({ ...editing, role: value })} /></Label>
+            <Label className="grid gap-2">新密码<Input type="password" autoComplete="new-password" value={editPassword} disabled={pending}
+              onChange={event => setEditPassword(event.target.value)} /></Label>
+            <p className="text-xs leading-5 text-[#a8bdc8]">留空保留现有密码，修改时须为 12–1024 字节。</p>
+            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={pending}><Save size={15} aria-hidden="true" />保存用户</Button>
+              <Button variant="outline" type="button" disabled={pending} onClick={() => { setEditing(null); setEditPassword('') }}>取消编辑</Button></div>
+          </form>}
+
+          {deleting && <div className="mt-5 rounded-md border border-[#ff8a80]/60 bg-[#351c22] p-4" role="group" aria-label="确认删除用户">
+            <p className="break-words text-sm leading-6 text-[#ffb1aa]">确认删除用户 {deleting.username}？该用户的会话将被撤销。</p>
+            <div className="mt-4 flex flex-wrap gap-2"><Button variant="destructive" disabled={pending} onClick={() => void changeUser('delete')}><Trash2 size={15} aria-hidden="true" />确认删除</Button>
+              <Button variant="outline" disabled={pending} onClick={() => setDeleting(null)}>取消删除</Button></div>
+          </div>}
+
+          <form className="mt-6 grid gap-4" onSubmit={event => void changeUser('create', event)}>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#f5f9fb]"><Plus size={16} className="text-[#57f3e7]" aria-hidden="true" />创建用户</h3>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Label className="grid gap-2">新用户账号<Input autoComplete="off" required maxLength={64}
+              value={username} disabled={pending} onChange={event => setUsername(event.target.value)} /></Label>
+              <Label className="grid gap-2">初始密码<Input type="password" autoComplete="new-password" required value={password}
+                disabled={pending} onChange={event => setPassword(event.target.value)} /></Label>
+              <Label className="grid gap-2">新用户角色<Roles value={role} onChange={setRole} /></Label></div>
+            <p className="text-xs text-[#a8bdc8]">密码长度为 12–1024 字节。</p>
+            <Button className="w-fit" type="submit" disabled={pending || !usersLoaded}><Plus size={15} aria-hidden="true" />创建用户</Button>
+          </form>
+          {userError && <p className="mt-4 rounded-md border border-[#ff8a80]/40 bg-[#351c22] p-3 text-sm leading-6 text-[#ffb1aa]" role="alert">{userError}</p>}
+          {userNotice && <p className="mt-4 flex items-start gap-2 rounded-md border border-[#57f3e7]/40 bg-[#0e2a2b] p-3 text-sm leading-6 text-[#8df5e6]" role="status"><Check size={16} className="mt-1" aria-hidden="true" />{userNotice}</p>}
+        </CardContent>
+      </Card>
+    </div>
   </main>
 }
