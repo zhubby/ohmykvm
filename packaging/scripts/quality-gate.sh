@@ -41,6 +41,7 @@ done
 python3 packaging/scripts/test-hid-descriptors.py
 python3 packaging/scripts/test-third-party-notices.py
 python3 packaging/scripts/test-package-release.py
+python3 packaging/scripts/test-package-deb.py
 printf '%s\n' '== SQLite and configuration backup regression =='
 python3 packaging/scripts/test-backup-state.py
 python3 packaging/scripts/third-party-notices.py --output "$stage/notices"

@@ -64,6 +64,21 @@ jobs:
           python3 packaging/scripts/third-party-notices.py --output target/third-party-notices
           python3 packaging/scripts/package-release.py --version "0.1.0-dev-${GITHUB_SHA}" --output artifacts/ohmykvm-software.tar.gz
           python3 packaging/scripts/verify-release.py artifacts/ohmykvm-software.tar.gz | tee artifacts/archive-verification.txt
+      - name: Build Debian package
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          deb_arch=$(dpkg --print-architecture)
+          deb_path="artifacts/ohmykvm_${GITHUB_SHA}_${deb_arch}.deb"
+          python3 packaging/scripts/package-deb.py \
+            --release target/release \
+            --web-dist web/dist \
+            --notices-dir target/third-party-notices \
+            --version "0.1.0~dev.${GITHUB_SHA}" \
+            --architecture "$deb_arch" \
+            --output "$deb_path"
+          dpkg-deb --info "$deb_path" | tee artifacts/deb-info.txt
+          dpkg-deb --contents "$deb_path" | tee artifacts/deb-contents.txt
       - name: Preserve verification output
         if: always()
         uses: actions/upload-artifact@v4

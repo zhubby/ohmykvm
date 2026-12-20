@@ -281,3 +281,28 @@ USB 错误计数和跨进程采集时间尚无可靠来源，保持 `null`。
 需要显式选择 `/dev/gpiochipN`、线号、极性及允许动作。异常会禁用适配器并仅重试撤销输出。
 进程被强制终止、驱动卡住或掉电时，软件无法保证及时恢复物理电平，必须采用隔离电路与外部
 上拉或下拉建立无源安全状态，接线及释放行为统一在阶段 8 单独验证。
+
+## Debian 安装包
+
+Linux 构建还可以生成原生架构的 Debian `.deb`。打包脚本要求三个 release 二进制是目标架构的 ELF 文件，因此 macOS 的 Mach-O 构建不能直接打成可运行的 Debian 包。先在 Debian/Ubuntu runner 或交叉编译环境生成 Linux release，再运行：
+
+```sh
+cargo build --release --locked --target aarch64-unknown-linux-gnu -p kvm-server -p kvm-agent --bins
+npm --prefix web run build
+python3 packaging/scripts/third-party-notices.py --offline --output target/third-party-notices
+python3 packaging/scripts/package-deb.py \
+  --release target/aarch64-unknown-linux-gnu/release \
+  --web-dist web/dist \
+  --notices-dir target/third-party-notices \
+  --version 0.1.0~dev.1 \
+  --architecture arm64 \
+  --output target/releases/ohmykvm_0.1.0~dev.1_arm64.deb
+```
+
+包内包括 `kvm-server`、`hid-agent`、`capture-agent`、前端资源、systemd 单元、配置示例、Apache-2.0 授权和第三方清单。安装后默认仍是模拟器模式，不会自动启用服务。`systemd-sysusers` 和 `systemd-tmpfiles` 会由安装脚本尝试创建服务用户和状态目录。硬件模式仍需管理员配置 V4L2 设备、`DeviceAllow` 和可选 HID socket，真实硬件验收保留到阶段 8。
+
+离线测试不需要 Debian 主机：
+
+```sh
+python3 packaging/scripts/test-package-deb.py
+```
