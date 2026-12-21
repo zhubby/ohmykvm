@@ -331,7 +331,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
             </div>
           </div>
           <div className="video-stage">
-            <VideoFrame available={videoAvailable} ref={frame} isControl={isControl} send={send} relinquish={relinquish} onVideoState={setLive} />
+            <VideoFrame videoSequence={video?.seq} available={videoAvailable} ref={frame} isControl={isControl} send={send} relinquish={relinquish} onVideoState={setLive} />
             {!live && <div className="video-connecting"><Radio size={24} /><span>{videoAvailable ? '正在连接视频流…' : '采集代理离线，等待恢复'}</span></div>}
           </div>
           <div className="stream-bar">

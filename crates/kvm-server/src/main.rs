@@ -51,6 +51,7 @@ struct AppState {
     video_slots: Arc<Semaphore>,
     socket_slots: Arc<Semaphore>,
     public_origin: Option<String>,
+    listen_authority: String,
     configuration: Arc<configuration::ServerConfiguration>,
     diagnostics: Arc<diagnostics::Diagnostics>,
 }
@@ -128,6 +129,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     configure_devices(&mut state)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
+    state.listen_authority = listener.local_addr()?.to_string();
     let dist = std::env::var_os("OHMYKVM_WEB_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
@@ -228,6 +230,7 @@ fn state_with_database(
         )),
         configuration,
         public_origin: None,
+        listen_authority: String::new(),
         control: Arc::new(Mutex::new(Control::default())),
         auth: Arc::new(Mutex::new(AuthState {
             signer,
@@ -366,9 +369,17 @@ fn error(status: StatusCode, code: &str) -> Response {
 
 async fn local_only(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let headers = request.headers();
+    // HTTP/2 clients may carry the authority in the request URI without a
+    // separate Host header. Tailscale Serve uses this form for its proxy hop.
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(|authority| authority.as_str())
+        })
         .unwrap_or_default();
     let local = host.parse::<Authority>().is_ok_and(|authority| {
         let name = authority.host().trim_matches(['[', ']']);
@@ -384,7 +395,7 @@ async fn local_only(State(state): State<AppState>, request: Request, next: Next)
     let host_allowed = match &state.public_origin {
         Some(origin) => origin
             .strip_prefix("https://")
-            .is_some_and(|authority| authority == host),
+            .is_some_and(|authority| authority == host || state.listen_authority == host),
         None => local,
     };
     if !host_allowed || (check_origin && !origin.is_some_and(|o| o == expected_origin.as_str())) {

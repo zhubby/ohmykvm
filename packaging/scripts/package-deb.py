@@ -106,7 +106,15 @@ def add_symlink(entries: dict[str, Entry], name: str, target: str) -> None:
 def archive_bytes(entries: dict[str, Entry]) -> bytes:
     output = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        # dpkg supports GNU long names but rejects PAX extended headers.
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as archive:
+            # dpkg needs the directories before their children on a fresh install.
+            directories = {str(parent) for path in entries for parent in Path(path).parents if parent != Path(".")}
+            for name in sorted(directories):
+                member = tarfile.TarInfo(name)
+                member.type = tarfile.DIRTYPE
+                member.mode = 0o750 if name == "etc/ohmykvm" else 0o755
+                archive.addfile(member)
             for name, entry in sorted(entries.items()):
                 member = tarfile.TarInfo(name)
                 member.uid = member.gid = member.mtime = 0
@@ -165,11 +173,9 @@ def control_text(package: str, version: str, architecture: str, maintainer: str,
 def maintainer_scripts() -> dict[str, Entry]:
     postinst = b"""#!/bin/sh
 set -eu
-if command -v systemd-sysusers >/dev/null 2>&1; then
-    systemd-sysusers || true
-fi
-if command -v systemd-tmpfiles >/dev/null 2>&1; then
-    systemd-tmpfiles --create /usr/lib/tmpfiles.d/ohmykvm.conf || true
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/ohmykvm.conf
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/ohmykvm.conf
 fi
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true

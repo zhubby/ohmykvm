@@ -6,7 +6,7 @@
 
 升级前先备份 `/etc/ohmykvm`，运行 `RELEASE=target/release DRY_RUN=1 ROOT=/tmp/ohmykvm-stage packaging/scripts/upgrade.sh` 检查动作。正式升级应先停止控制输入、保留只读管理面、验证 `/healthz` 和能力状态，再重启服务。失败时恢复备份并保持只读，禁止重放旧输入。`rollback.sh --dry-run` 会选择当前版本之外最近的 release 目录。
 
-卸载脚本只移除安装文件，保留配置、审计和日志。真实 Radxa 安装、systemd 启动、ConfigFS 枚举和回滚统一留到阶段 8，当前没有真机结论。
+卸载脚本只移除安装文件，保留配置、审计和日志。Radxa 已验证 Debian 安装和 systemd 启动，ConfigFS 枚举与实机回滚仍待测试。
 
 ## 临时目录部署回归
 
@@ -94,7 +94,7 @@ NOTICES_DIR=target/third-party-notices RELEASE=target/release WEB_DIST=web/dist 
 默认 `OHMYKVM_DEVICE_MODE=simulator`。显式改为 `hardware` 时还必须配置
 `OHMYKVM_CAPTURE_SOCKET`，否则控制面拒绝启动。采集代理离线时保持真实设备的离线状态，
 不会补入模拟图像。`OHMYKVM_HID_SOCKET` 可不配置，此时硬件模式仅用于查看，不能申请控制。
-本节供阶段 8 使用，不表示这些步骤已在硬件上执行。
+首次部署可只启用采集代理和控制面，HID 保持关闭。
 
 在目标 Linux 发行版安装 `v4l-utils`，核对 `v4l2-ctl` 的绝对路径及该发行版提供的许可证和声明。
 该程序作为外部系统依赖使用，当前发布清单只收录随项目打包的 Rust 与生产 npm 依赖，
@@ -137,9 +137,11 @@ SUBSYSTEM=="video4linux", ATTRS{idVendor}=="REPLACE_VID", ATTRS{idProduct}=="REP
 
 ```ini
 [Unit]
-Requires=ohmykvm-capture-agent.service
+Wants=ohmykvm-capture-agent.service
 After=ohmykvm-capture-agent.service
 ```
+
+使用 `Wants` 可在采集服务停止时保留管理界面，视频接口在离线期间返回 503。
 
 启用 HID 前还需单独审查 ConfigFS 的 VID/PID、序列号、UDC 和接线，给实际
 `/dev/hidg0`、`/dev/hidg1` 设置最小读写权限，再配置 `OHMYKVM_HID_SOCKET` 并启用 HID 代理。
@@ -284,7 +286,13 @@ USB 错误计数和跨进程采集时间尚无可靠来源，保持 `null`。
 
 ## Debian 安装包
 
-Linux 构建还可以生成原生架构的 Debian `.deb`。打包脚本要求三个 release 二进制是目标架构的 ELF 文件，因此 macOS 的 Mach-O 构建不能直接打成可运行的 Debian 包。先在 Debian/Ubuntu runner 或交叉编译环境生成 Linux release，再运行：
+Radxa 上只安装和运行程序。Debian 12 ARM64 可用 Apple Silicon 上的 OrbStack 构建。
+用 `orb create --arch arm64 debian:bookworm ohmykvm-bookworm` 创建虚拟机，已有同名虚拟机可复用。
+在虚拟机里准备稳定版 Rust、GCC、libc6-dev 和源码，确认 `uname -m` 为 `aarch64`，
+`getconf GNU_LIBC_VERSION` 为 `glibc 2.36`。在源码根目录执行第一条构建命令，
+然后把三个 Linux 程序复制到打包机对应的 release 目录。可在 macOS 上完成其余步骤。
+前端需先执行 `npm --prefix web ci`，首次生成授权清单若缺少依赖缓存，去掉 `--offline`。
+打包机需使用与虚拟机一致的源码和锁文件。架构检查不能判断 glibc 兼容性，不要混用更新发行版的二进制。
 
 ```sh
 cargo build --release --locked --target aarch64-unknown-linux-gnu -p kvm-server -p kvm-agent --bins
@@ -296,12 +304,21 @@ python3 packaging/scripts/package-deb.py \
   --notices-dir target/third-party-notices \
   --version 0.1.0~dev.1 \
   --architecture arm64 \
+  --depends 'systemd, python3 (>= 3.9), libc6 (>= 2.36), libgcc-s1' \
   --output target/releases/ohmykvm_0.1.0~dev.1_arm64.deb
 ```
 
-包内包括 `kvm-server`、`hid-agent`、`capture-agent`、前端资源、systemd 单元、配置示例、Apache-2.0 授权和第三方清单。安装后默认仍是模拟器模式，不会自动启用服务。`systemd-sysusers` 和 `systemd-tmpfiles` 会由安装脚本尝试创建服务用户和状态目录。硬件模式仍需管理员配置 V4L2 设备、`DeviceAllow` 和可选 HID socket，真实硬件验收保留到阶段 8。
+包内包括 `kvm-server`、`hid-agent`、`capture-agent`、前端资源、systemd 单元、配置示例、Apache-2.0 授权和第三方清单。安装后默认仍是模拟器模式，不会自动启用服务。`systemd-sysusers` 和 `systemd-tmpfiles` 在安装时只处理本项目的账号和目录配置。硬件模式仍需管理员配置 V4L2 设备、`DeviceAllow` 和可选 HID socket，真实硬件验收保留到阶段 8。
 
-离线测试不需要 Debian 主机：
+先在 Debian 12 ARM64 虚拟机里试装，核对 `dpkg -V ohmykvm` 无输出。再将同一份包复制到板卡，
+核对两端的 SHA-256，执行 `sudo apt install ./ohmykvm_0.1.0~dev.1_arm64.deb v4l-utils`。
+按上文配置环境文件和设备白名单，执行 `sudo systemctl daemon-reload`，再执行
+`sudo systemctl enable --now ohmykvm-capture-agent.service ohmykvm.service`。
+在客户端运行 `ssh -N -L 127.0.0.1:18787:127.0.0.1:8787 radxa@板卡地址`，
+打开 <http://127.0.0.1:18787/> 设置管理员。升级前备份配置和状态，停止服务，安装新包后启动并核对版本。
+使用 Debian 包管理器升级和卸载，避免与独立归档的安装脚本混用。
+
+以下离线测试无需 Debian 主机。
 
 ```sh
 python3 packaging/scripts/test-package-deb.py

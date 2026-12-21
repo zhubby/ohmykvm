@@ -28,13 +28,16 @@ export PATH="$stage/bin:$PATH"
 
 root="$stage/root"
 app="$root/usr/lib/ohmykvm"
+shared=("$root/etc/systemd/system" "$root/usr/lib/tmpfiles.d" "$root/usr/lib/sysusers.d")
+mkdir -p "${shared[@]}"
+chmod 0755 "${shared[@]}"
 env ROOT="$root" PREFIX=/usr RELEASE="$RELEASE" WEB_DIST="$WEB_DIST" NOTICES_DIR="$NOTICES_DIR" VERSION=test-first DRY_RUN=0 \
     packaging/scripts/install.sh
 [[ $(readlink "$app/current") == "$app/releases/test-first" ]]
 cmp "$RELEASE/kvm-server" "$app/current/kvm-server"
 cmp "$WEB_DIST/index.html" "$app/current/web/index.html"
 [[ -x "$app/configfs-hidg" ]]
-python3 - "$app" "$app/releases" "$app/current" <<'PYTHON'
+python3 - "$app" "$app/releases" "$app/current" "${shared[@]}" <<'PYTHON'
 import os, stat, sys
 for path in sys.argv[1:]:
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o755, path
@@ -56,6 +59,9 @@ python3 - "$root" <<'PYTHON'
 from pathlib import Path
 import sys
 root = Path(sys.argv[1])
+import shlex
+account = (root / 'usr/lib/sysusers.d/ohmykvm.conf').read_text().splitlines()[0]
+assert shlex.split(account)[4:] == ['/var/lib/ohmykvm', '/usr/sbin/nologin']
 units = root / 'etc/systemd/system'
 capture = (units / 'ohmykvm-capture-agent.service').read_text()
 server = (units / 'ohmykvm.service').read_text()

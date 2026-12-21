@@ -16,8 +16,7 @@
 **接线前注意**　ZERO 3E 的 PoE HAT 负责板卡供电，USB-C 1 同时承担 USB 2.0 OTG。
 先只接 PoE 和 UHC07，验证 VBUS 隔断后再接目标机 USB。普通并联 Y 线可能造成 5 V 回灌。
 
-当前应用包含本机模拟器及可构建的 Linux 采集、HID 与设备发现实现，尚无经过 Radxa 验收的刷写镜像。UHC07 的 Linux 采集模式、键鼠枚举与延迟均待实测，
-这些实测安排在软件门禁完成之后。
+当前应用包含本机模拟器及可构建的 Linux 采集、HID 与设备发现实现，尚无经过 Radxa 验收的刷写镜像。已在 Radxa ZERO 3 上跑通 Debian 12 ARM64 安装、Hagibis UVC 视频采集与只读预览。目标机动态画面、键鼠枚举与端到端延迟仍待验收。
 
 ## 本机运行
 
@@ -65,9 +64,9 @@ PLAYWRIGHT_CHANNEL=chrome npm --prefix web test
 
 完整门禁可运行 `packaging/scripts/quality-gate.sh --soak-seconds 30`，包括真实 HTTPS 和临时目录部署演练。8 小时模拟耐久需单独运行并保留输出。
 
-## 部署（尚未进行实机验证）
+## 部署
 
-`packaging/` 提供 systemd 单元、ConfigFS HID 模板和安装/升级/回滚脚本。它们面向阶段 0–7 的本机模拟与 CI 演练，尚未在 Radxa、真实 UDC、`/dev/hidg*` 或 UHC07 上验证。详见 [部署与运维](docs/DEPLOYMENT.md)。
+`packaging/` 提供 systemd 单元、ConfigFS HID 模板和安装/升级/回滚脚本。在构建机上生成与板卡发行版匹配的 ARM64 `.deb`，板端只安装和运行。USB HID 和供电验证见实机验收清单。详见 [部署与运维](docs/DEPLOYMENT.md)。
 
 ```sh
 DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=dev packaging/scripts/install.sh

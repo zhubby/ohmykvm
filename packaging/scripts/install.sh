@@ -10,8 +10,8 @@ NOTICES_DIR=${NOTICES_DIR:-target/third-party-notices}
 APP_DIR="$ROOT$PREFIX/lib/ohmykvm"
 RELEASE_DIR="$APP_DIR/releases/$VERSION"
 run() { if [ "$DRY_RUN" = 1 ]; then printf '+ '; printf '%s ' "$@"; printf '\n'; else "$@"; fi; }
-run install -d -m 0750 "$ROOT/etc/ohmykvm" "$ROOT/var/lib/ohmykvm" "$ROOT/var/log/ohmykvm" \
-  "$ROOT/etc/systemd/system" "$ROOT/usr/lib/tmpfiles.d" "$ROOT/usr/lib/sysusers.d"
+run install -d -m 0750 "$ROOT/etc/ohmykvm" "$ROOT/var/lib/ohmykvm" "$ROOT/var/log/ohmykvm"
+run mkdir -p "$ROOT/etc/systemd/system" "$ROOT/usr/lib/tmpfiles.d" "$ROOT/usr/lib/sysusers.d"
 run install -d -m 0755 "$APP_DIR" "$APP_DIR/releases" "$RELEASE_DIR"
 run install -m 0755 "$RELEASE/kvm-server" "$RELEASE_DIR/kvm-server"
 run install -m 0755 "$RELEASE/hid-agent" "$RELEASE_DIR/hid-agent"

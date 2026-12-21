@@ -11,6 +11,9 @@ use std::{
 };
 
 pub const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
+// The capture worker polls every 5 ms. A 16 KiB read capped throughput at
+// 3.125 MiB/s, below the ~3.7 MiB/s seen at 720p10 on the Radxa USB capture.
+const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_NAME_BYTES: u64 = 4096;
 
 pub struct CapturedFrame {
@@ -51,6 +54,7 @@ pub struct JpegReader<R> {
     reader: R,
     mode: VideoMode,
     buffer: Vec<u8>,
+    buffered_remainder: bool,
     max_bytes: usize,
     timeout: Duration,
     origin: Instant,
@@ -84,6 +88,7 @@ impl<R: Read> JpegReader<R> {
             reader,
             mode,
             buffer: Vec::new(),
+            buffered_remainder: false,
             max_bytes,
             timeout,
             origin: now,
@@ -101,6 +106,7 @@ impl<R: Read> JpegReader<R> {
     pub fn reconnect(&mut self, reader: R, now: Instant) {
         self.reader = reader;
         self.buffer.clear();
+        self.buffered_remainder = false;
         self.pending_since = now;
         self.last_poll = now;
         self.state = DeviceState::Unknown;
@@ -132,6 +138,7 @@ impl<R: Read> JpegReader<R> {
             Err(reason) => return Err(self.fail(reason, false)),
         };
         let remainder = self.buffer.split_off(length);
+        self.buffered_remainder = !remainder.is_empty();
         let jpeg = std::mem::replace(&mut self.buffer, remainder);
         self.pending_since = now;
         self.metrics.frames = self.metrics.frames.saturating_add(1);
@@ -178,10 +185,15 @@ impl<R: Read> CaptureBackend for JpegReader<R> {
         if now.duration_since(self.pending_since) >= self.timeout {
             return Err(self.fail("frame_timeout", false));
         }
-        if let Some(frame) = self.take_frame(now)? {
-            return Ok(Some(frame));
+        // Only a tail left by a completed JPEG can hold another unexamined
+        // frame. Avoid scanning the same partial frame twice between reads.
+        if self.buffered_remainder {
+            self.buffered_remainder = false;
+            if let Some(frame) = self.take_frame(now)? {
+                return Ok(Some(frame));
+            }
         }
-        let mut bytes = [0u8; 16 * 1024];
+        let mut bytes = [0u8; READ_CHUNK_BYTES];
         let capacity = bytes.len().min(self.max_bytes - self.buffer.len());
         if capacity == 0 {
             return Err(self.fail("frame_too_large", false));
@@ -530,6 +542,39 @@ mod tests {
         assert_eq!(capture.metrics().frames, 2);
         assert_eq!(capture.metrics().last_frame_at_ms, Some(0));
         assert_eq!(capture.capability().state, DeviceState::Offline);
+    }
+
+    #[test]
+    fn large_frames_fit_the_capture_poll_budget_and_keep_the_next_header() {
+        let now = Instant::now();
+        let mut large = jpeg();
+        large.truncate(large.len() - 2);
+        large.resize(390_000, 1);
+        large.extend_from_slice(&[0xff, 0xd9]);
+        let data = [large.as_slice(), large.as_slice()].concat();
+        let mut capture = JpegReader::new(
+            Cursor::new(data),
+            mode(),
+            &[mode()],
+            MAX_JPEG_BYTES,
+            Duration::from_secs(2),
+            now,
+        )
+        .unwrap();
+        let mut frames = 0;
+        for tick in 0..40 {
+            if let Some(frame) = capture
+                .poll_frame(now + Duration::from_millis(tick * 5))
+                .unwrap()
+            {
+                assert_eq!(frame.jpeg, large);
+                frames += 1;
+                if frames == 2 {
+                    return;
+                }
+            }
+        }
+        panic!("expected two 720p-sized frames in 200 ms");
     }
 
     #[test]

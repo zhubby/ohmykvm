@@ -43,6 +43,7 @@ class DebianPackageTests(unittest.TestCase):
             path = self.release / name; path.write_bytes(b"fixture-" + name.encode()); path.chmod(0o755)
         (self.web / "index.html").write_text("web")
         (self.web / "assets").mkdir(); (self.web / "assets/app.js").write_text("app")
+        (self.web / "assets" / ("a" * 100 + ".js")).write_text("long path")
         legal = self.notices / "LICENSE"; legal.write_text("third-party legal")
         digest = hashlib.sha256(legal.read_bytes()).hexdigest()
         inventory = {"schema_version": 1, "unresolved": [], "inputs": {n: hashlib.sha256((self.repo / n).read_bytes()).hexdigest() for n in ("Cargo.lock", "web/package-lock.json")}, "packages": [{"license_files": [{"path": "LICENSE", "bytes": legal.stat().st_size, "sha256": digest}]}]}
@@ -75,8 +76,21 @@ class DebianPackageTests(unittest.TestCase):
             self.assertIn("Architecture: arm64", control)
             self.assertIn("Depends: systemd, python3 (>= 3.9)", control)
             self.assertIn("Suggests: v4l-utils", control)
+            postinst = archive.extractfile("postinst").read().decode().splitlines()
+            self.assertIn("    systemd-sysusers /usr/lib/sysusers.d/ohmykvm.conf", postinst)
+            self.assertIn("    systemd-tmpfiles --create /usr/lib/tmpfiles.d/ohmykvm.conf", postinst)
         with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as archive:
             names = archive.getnames()
+            self.assertEqual(archive.getmember("etc/ohmykvm").mode, 0o750)
+            self.assertEqual(archive.getmember("usr/lib/systemd/system").mode, 0o755)
+            seen = set()
+            for member in archive:
+                self.assertFalse(member.pax_headers, member.name)
+                parent = Path(member.name).parent
+                if parent != Path("."):
+                    self.assertIn(str(parent), seen)
+                if member.isdir():
+                    seen.add(member.name)
             self.assertIn("usr/lib/ohmykvm/current", names)
             self.assertEqual(archive.getmember("usr/lib/ohmykvm/current").linkname, "releases/1.2.3")
             self.assertIn("usr/lib/systemd/system/ohmykvm.service", names)

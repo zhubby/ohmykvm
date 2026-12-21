@@ -1,2 +1,2 @@
-u ohmykvm - "ohmykvm service user" - /var/lib/ohmykvm
+u ohmykvm - "ohmykvm service user" /var/lib/ohmykvm /usr/sbin/nologin
 g ohmykvm - -

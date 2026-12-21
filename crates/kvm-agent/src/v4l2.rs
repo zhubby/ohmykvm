@@ -4,7 +4,6 @@
 //! Device discovery remains separate. Only a configured `/dev/v4l/by-id` alias
 //! is accepted by the production entry point, and its target must be a character
 //! device under `/dev`. Offline tests use temporary executable fixtures.
-//! This module has no hardware compatibility or performance verification.
 //! Streaming flags are documented in the upstream v4l-utils source at
 //! https://github.com/gjasny/v4l-utils/blob/master/utils/v4l2-ctl/v4l2-ctl-streaming.cpp
 //! `--stream-to=-` also enables silent mode automatically.
@@ -148,16 +147,11 @@ impl V4l2Capture {
         if negotiated != self.options.mode {
             return Err(AgentError::Fault("negotiated_mode_mismatch".into()));
         }
-        // v4l2-ctl's '-' destination writes captured frame bytes to stdout.
-        // Diagnostics remain on stderr, which is discarded to bound memory.
+        // Stream the mode negotiated above. With v4l-utils 1.22.1, --set-parm
+        // prints a status line to stdout even in silent mode, corrupting the
+        // first JPEG. Repeating only --set-fmt-video can reset the frame rate.
         let mut child = command(&self.options, &self.node)
-            .args([
-                format.as_str(),
-                rate.as_str(),
-                "--stream-mmap=3",
-                "--stream-poll",
-                "--stream-to=-",
-            ])
+            .args(["--stream-mmap=3", "--stream-poll", "--stream-to=-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -744,6 +738,8 @@ mod tests {
         assert!(lines[0].contains("--list-formats-ext"));
         assert!(lines[1].contains("--set-fmt-video=width=2,height=2,pixelformat=MJPG --set-parm=10 --get-fmt-video --get-parm"));
         assert!(lines[2].contains("--stream-mmap=3 --stream-poll --stream-to=-"));
+        assert!(!lines[2].contains("--set-parm"));
+        assert!(!lines[2].contains("--set-fmt-video"));
     }
     #[test]
     fn unsupported_and_mismatched_modes_never_start_streaming() {
