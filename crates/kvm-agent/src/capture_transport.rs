@@ -699,6 +699,13 @@ fn remaining_connect(began: Instant) -> io::Result<Duration> {
 /// decoding remains the viewer's responsibility.
 fn validate_jpeg(bytes: &[u8], mode: &VideoMode) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid capture JPEG");
+    if mode.pixel_format == "YUYV" {
+        return if bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]) {
+            Ok(())
+        } else {
+            Err(invalid())
+        };
+    }
     if !bytes.starts_with(&[0xff, 0xd8]) {
         return Err(invalid());
     }

@@ -112,11 +112,13 @@ OHMYKVM_CAPTURE_DEVICE=/dev/v4l/by-id/REPLACE_WITH_VERIFIED_DEVICE
 OHMYKVM_CAPTURE_FPS=10
 ```
 
-硬件模式固定使用 MJPG 1280 × 720。先用 `v4l2-ctl -d <设备路径> --list-formats-ext` 确认采集卡支持的帧率。
-`OHMYKVM_CAPTURE_FPS` 可选 `10`（默认）、`20` 或 `30`。主服务与采集代理必须配置相同的值。
+硬件模式使用数据库中保存的 `video_mode`，主服务与采集代理重启后会读取同一模式。
+管理员页面会从 `v4l2-ctl -d <设备路径> --list-formats-ext` 发现并展示采集卡支持的 MJPG 和 YUYV 组合。
+环境变量只作为数据库尚未建立时的回退默认值。
 修改共享环境文件后执行 `systemctl restart ohmykvm-capture-agent.service ohmykvm.service`，
 再用 `v4l2-ctl -d <设备路径> --get-parm` 和控制台核对模式。
-高帧率会增加带宽和处理器负载。远程连接拥塞时可降低帧率。模拟器设置不受影响。
+高分辨率、YUYV 转换和高帧率会增加带宽与处理器负载。服务会校验模式并拒绝采集卡不支持的组合。
+模拟器设置不受影响。
 
 采集服务以 `ohmykvm` 用户、`video` 附加组运行，创建 `0700` 的 `/run/ohmykvm-capture`，
 socket 权限为 `0600`。控制面使用相同服务账号访问 socket，不加入 `video` 或 `input` 组。

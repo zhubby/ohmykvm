@@ -682,8 +682,10 @@ dependencies = [
 name = "kvm-agent"
 version = "0.1.0"
 dependencies = [
+ "jpeg-encoder",
  "kvm-protocol",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror",

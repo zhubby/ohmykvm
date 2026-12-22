@@ -29,25 +29,101 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Both ends of the capture socket must agree on the exact mode.
 pub fn hardware_video_mode() -> io::Result<VideoMode> {
-    parse_hardware_video_mode(std::env::var_os("OHMYKVM_CAPTURE_FPS").as_deref())
+    let format = std::env::var("OHMYKVM_CAPTURE_FORMAT").unwrap_or_else(|_| "MJPG".into());
+    let width = std::env::var("OHMYKVM_CAPTURE_WIDTH")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1280);
+    let height = std::env::var("OHMYKVM_CAPTURE_HEIGHT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(720);
+    parse_hardware_video_mode(
+        Some(OsStr::new(&format)),
+        Some(width),
+        Some(height),
+        std::env::var_os("OHMYKVM_CAPTURE_FPS").as_deref(),
+    )
 }
 
-fn parse_hardware_video_mode(fps: Option<&OsStr>) -> io::Result<VideoMode> {
-    let fps = match fps.unwrap_or(OsStr::new("10")).to_str() {
-        Some("10") => 10,
-        Some("20") => 20,
-        Some("30") => 30,
+/// Read the persisted server selection before falling back to environment
+/// defaults. Both services use the same SQLite snapshot, so a restart cannot
+/// leave the capture process on a different mode than the control plane.
+pub fn configured_video_mode() -> io::Result<VideoMode> {
+    let Some(path) = std::env::var_os("OHMYKVM_DATABASE") else {
+        return hardware_video_mode();
+    };
+    let path = PathBuf::from(path);
+    if !path.is_file() {
+        return hardware_video_mode();
+    }
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    let snapshot: String = connection
+        .query_row(
+            "SELECT snapshot FROM configuration WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    #[derive(serde::Deserialize)]
+    struct StoredConfiguration {
+        video_mode: VideoMode,
+    }
+    let configuration: StoredConfiguration = serde_json::from_str(&snapshot)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    let mode = configuration.video_mode;
+    if !matches!(mode.pixel_format.as_str(), "MJPG" | "YUYV")
+        || mode.width == 0
+        || mode.height == 0
+        || !(1..=240).contains(&mode.fps)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stored capture mode is invalid",
+        ));
+    }
+    Ok(mode)
+}
+
+fn parse_hardware_video_mode(
+    format: Option<&OsStr>,
+    width: Option<u16>,
+    height: Option<u16>,
+    fps: Option<&OsStr>,
+) -> io::Result<VideoMode> {
+    let format = match format.and_then(OsStr::to_str).unwrap_or("MJPG") {
+        value @ ("MJPG" | "YUYV") => value.to_owned(),
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "OHMYKVM_CAPTURE_FPS must be 10, 20 or 30",
+                "capture format must be MJPG or YUYV",
+            ));
+        }
+    };
+    let fps = match fps.unwrap_or(OsStr::new("10")).to_str() {
+        Some(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|value| (1..=60).contains(value))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "OHMYKVM_CAPTURE_FPS must be between 1 and 60",
+                )
+            })?,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "capture FPS must be an integer",
             ));
         }
     };
     Ok(VideoMode {
-        pixel_format: "MJPG".into(),
-        width: 1280,
-        height: 720,
+        pixel_format: format,
+        width: width.filter(|value| *value > 0).unwrap_or(1280),
+        height: height.filter(|value| *value > 0).unwrap_or(720),
         fps,
     })
 }
@@ -95,6 +171,7 @@ pub struct V4l2Capture {
     state: DeviceState,
     reason: Option<String>,
     origin: Instant,
+    supported_modes: Vec<VideoMode>,
 }
 
 impl V4l2Capture {
@@ -120,6 +197,7 @@ impl V4l2Capture {
             state: DeviceState::Unknown,
             reason: Some("waiting_for_frame".into()),
             origin: now,
+            supported_modes: Vec::new(),
         };
         capture.start(now)?;
         Ok(capture)
@@ -160,9 +238,10 @@ impl V4l2Capture {
     fn start_process(&mut self, now: Instant) -> Result<(), AgentError> {
         let supported = enumerate_validated(&self.options, &self.node)?;
         select_mode(&self.options.mode, &supported)?;
+        self.supported_modes = supported.clone();
         let format = format!(
-            "--set-fmt-video=width={},height={},pixelformat=MJPG",
-            self.options.mode.width, self.options.mode.height
+            "--set-fmt-video=width={},height={},pixelformat={}",
+            self.options.mode.width, self.options.mode.height, self.options.mode.pixel_format
         );
         let rate = format!("--set-parm={}", self.options.mode.fps);
         let output = command_output(
@@ -260,7 +339,7 @@ impl CaptureBackend for V4l2Capture {
         if self.state == DeviceState::Available {
             Capability::available(VideoCapability {
                 transport: "v4l2-ctl".into(),
-                modes: vec![self.options.mode.clone()],
+                modes: self.supported_modes.clone(),
             })
         } else {
             Capability::unavailable(self.state, self.reason.as_deref().unwrap_or("unknown"))
@@ -494,20 +573,20 @@ pub fn parse_discrete_modes(output: &str) -> Result<Vec<VideoMode>, AgentError> 
     if output.len() > MAX_COMMAND_OUTPUT {
         return Err(output_error());
     }
-    let mut mjpg = false;
+    let mut pixel_format = None::<String>;
     let mut size = None;
     let mut modes = Vec::new();
     for line in output.lines().map(str::trim) {
         if let Some((_, rest)) = line.split_once("]: '") {
-            mjpg = rest
-                .split_once('\'')
-                .is_some_and(|(format, _)| format == "MJPG");
+            pixel_format = rest.split_once('\'').and_then(|(format, _)| {
+                matches!(format, "MJPG" | "YUYV").then(|| format.to_owned())
+            });
             size = None;
             continue;
         }
-        if !mjpg {
+        let Some(pixel_format) = pixel_format.as_deref() else {
             continue;
-        }
+        };
         if let Some(rest) = line.strip_prefix("Size: ") {
             size = None;
             if let Some(value) = rest.strip_prefix("Discrete ") {
@@ -535,7 +614,7 @@ pub fn parse_discrete_modes(output: &str) -> Result<Vec<VideoMode>, AgentError> 
                 continue;
             };
             let mode = VideoMode {
-                pixel_format: "MJPG".into(),
+                pixel_format: pixel_format.into(),
                 width,
                 height,
                 fps,
@@ -549,7 +628,7 @@ pub fn parse_discrete_modes(output: &str) -> Result<Vec<VideoMode>, AgentError> 
         }
     }
     if modes.is_empty() {
-        return Err(AgentError::Fault("no_supported_mjpg_modes".into()));
+        return Err(AgentError::Fault("no_supported_capture_modes".into()));
     }
     Ok(modes)
 }
@@ -743,14 +822,15 @@ mod tests {
     }
     #[test]
     fn hardware_fps_defaults_to_ten_and_only_accepts_supported_rates() {
-        let default = parse_hardware_video_mode(None).unwrap();
+        let default = parse_hardware_video_mode(None, None, None, None).unwrap();
         assert_eq!(default.pixel_format, "MJPG");
         assert_eq!(
             (default.width, default.height, default.fps),
             (1280, 720, 10)
         );
         for (value, fps) in [("10", 10), ("20", 20), ("30", 30)] {
-            let mode = parse_hardware_video_mode(Some(OsStr::new(value))).unwrap();
+            let mode =
+                parse_hardware_video_mode(None, None, None, Some(OsStr::new(value))).unwrap();
             assert_eq!(
                 mode,
                 VideoMode {
@@ -759,10 +839,26 @@ mod tests {
                 }
             );
         }
-        for value in ["", "0", "15", "29.97", "60", "invalid"] {
-            let error = parse_hardware_video_mode(Some(OsStr::new(value))).unwrap_err();
+        for value in ["", "0", "61", "29.97", "invalid"] {
+            let error =
+                parse_hardware_video_mode(None, None, None, Some(OsStr::new(value))).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
+        assert_eq!(
+            parse_hardware_video_mode(
+                Some(OsStr::new("YUYV")),
+                Some(640),
+                Some(480),
+                Some(OsStr::new("30"))
+            )
+            .unwrap(),
+            VideoMode {
+                pixel_format: "YUYV".into(),
+                width: 640,
+                height: 480,
+                fps: 30
+            }
+        );
     }
 
     #[test]
@@ -771,7 +867,18 @@ mod tests {
             "{}\t\t\tInterval: Discrete 0.033s (29.970 fps)\n\t[1]: 'YUYV' (YUYV)\n\t\tSize: Discrete 640x480\n\t\t\tInterval: Discrete 0.033s (30.000 fps)\n",
             MODES
         );
-        assert_eq!(parse_discrete_modes(&output).unwrap(), vec![mode()]);
+        assert_eq!(
+            parse_discrete_modes(&output).unwrap(),
+            vec![
+                mode(),
+                VideoMode {
+                    pixel_format: "YUYV".into(),
+                    width: 640,
+                    height: 480,
+                    fps: 30
+                }
+            ]
+        );
         assert!(parse_discrete_modes(&MODES.replace("2x2", "0x2")).is_err());
         assert!(parse_discrete_modes("[0]: 'YUYV' (YUYV)\n").is_err());
         assert!(parse_discrete_modes(&"x".repeat(MAX_COMMAND_OUTPUT + 1)).is_err());
@@ -789,7 +896,12 @@ mod tests {
     #[test]
     fn negotiated_fields_are_required_unambiguous_and_exact() {
         assert_eq!(parse_negotiated_mode(NEGOTIATED).unwrap(), mode());
-        assert!(parse_negotiated_mode(&NEGOTIATED.replace("MJPG", "YUYV")).is_err());
+        assert_eq!(
+            parse_negotiated_mode(&NEGOTIATED.replace("MJPG", "YUYV"))
+                .unwrap()
+                .pixel_format,
+            "YUYV"
+        );
         assert!(parse_negotiated_mode(&NEGOTIATED.replace("10.000", "29.970")).is_err());
         assert!(parse_negotiated_mode(&format!("{NEGOTIATED}Width/Height: 2/2\n")).is_err());
         assert!(parse_negotiated_mode("Width/Height: 2/2\n").is_err());

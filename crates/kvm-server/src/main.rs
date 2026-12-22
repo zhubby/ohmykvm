@@ -263,7 +263,7 @@ fn configure_devices(state: &mut AppState) -> Result<(), Box<dyn std::error::Err
     if !path.is_absolute() {
         return Err("capture socket must be absolute".into());
     }
-    let (frames, capture) = hardware::start(path, kvm_agent::v4l2::hardware_video_mode()?);
+    let (frames, capture) = hardware::start(path, state.configuration.video_mode.clone());
     state.video = frames;
     state.hardware_capture = Some(capture);
     let hid_path = std::env::var_os("OHMYKVM_HID_SOCKET").map(PathBuf::from);

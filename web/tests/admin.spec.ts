@@ -265,6 +265,32 @@ test('显示硬件帧率，设置冲突重试后保留数据库视频模式并�
   expect(sent[1]).toMatchObject({ revision: 2, session_lifetime_seconds: 1200, video_mode: configuration().video_mode })
 })
 
+test('按采集卡能力选择视频格式、分辨率和帧率并保存', async ({ page }) => {
+  await mockConsole(page)
+  await page.route('**/api/v1/capabilities', route => route.fulfill({ json: {
+    video: { state: 'available', value: { transport: 'v4l2-ctl', modes: [
+      { pixel_format: 'MJPG', width: 1280, height: 720, fps: 10 },
+      { pixel_format: 'MJPG', width: 1920, height: 1080, fps: 30 },
+      { pixel_format: 'YUYV', width: 640, height: 480, fps: 30 },
+    ] } },
+  } }))
+  let saved: ReturnType<typeof configuration> | undefined
+  await page.route('**/api/v1/configuration', async route => {
+    if (route.request().method() === 'PUT') {
+      saved = route.request().postDataJSON()
+      return route.fulfill({ json: { configuration: { ...saved, revision: 2 }, restart_required: true } })
+    }
+    return route.fallback()
+  })
+  await openSettings(page)
+  await page.getByLabel('视频格式').selectOption('YUYV')
+  await expect(page.getByLabel('视频分辨率')).toHaveValue('640x480')
+  await expect(page.getByLabel('视频帧率')).toHaveValue('30')
+  await page.getByRole('button', { name: '保存设置', exact: true }).click()
+  await expect(page.getByText('设置已保存，重启服务后生效')).toBeVisible()
+  expect(saved?.video_mode).toEqual({ pixel_format: 'YUYV', width: 640, height: 480, fps: 30 })
+})
+
 test('创建用户、更新时省略空密码、删除确认及最后管理员冲突', async ({ page }) => {
   await mockConsole(page)
   let users = [{ id: 'admin-1', username: 'admin', role: 'admin' }]

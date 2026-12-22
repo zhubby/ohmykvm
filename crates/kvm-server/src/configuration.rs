@@ -6,6 +6,44 @@ use std::{error::Error, fmt};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+const VIDEO_SIZES: &[(u16, u16)] = &[
+    (1920, 1080),
+    (1600, 1200),
+    (1360, 768),
+    (1280, 1024),
+    (1280, 960),
+    (1280, 720),
+    (1024, 768),
+    (800, 600),
+    (720, 576),
+    (720, 480),
+    (640, 480),
+];
+
+pub fn supported_video_mode(mode: &VideoMode) -> bool {
+    let Some((mjpg, yuyv)) = VIDEO_SIZES
+        .iter()
+        .find(|(width, height)| (*width, *height) == (mode.width, mode.height))
+        .map(|size| match size {
+            (1920, 1080) | (1600, 1200) => (&[10, 20, 25, 30, 50][..], &[5, 10][..]),
+            (1360, 768) | (1280, 1024) | (1280, 960) | (1280, 720) | (1024, 768) => {
+                (&[10, 20, 30, 50, 60][..], &[10, 20][..])
+            }
+            (800, 600) => (&[10, 20, 30, 50, 60][..], &[10, 20, 30][..]),
+            (720, 576) => (&[10, 20, 25, 30, 50, 60][..], &[10, 20, 25, 50][..]),
+            (720, 480) | (640, 480) => (&[10, 20, 30, 50, 60][..], &[10, 20, 30, 60][..]),
+            _ => unreachable!(),
+        })
+    else {
+        return false;
+    };
+    match mode.pixel_format.as_str() {
+        "MJPG" => mjpg.contains(&mode.fps),
+        "YUYV" => yuyv.contains(&mode.fps),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ConfigurationFields", deny_unknown_fields)]
 pub struct ServerConfiguration {
@@ -110,14 +148,10 @@ impl ServerConfiguration {
             ));
         }
         let mode = &self.video_mode;
-        if mode.pixel_format != "MJPG"
-            || mode.width != crate::video::WIDTH
-            || mode.height != crate::video::HEIGHT
-            || u64::from(mode.fps) != crate::video::FPS
-        {
+        if !supported_video_mode(mode) {
             return Err(ConfigurationError::new(
                 "video_mode",
-                "must be MJPG 1280x720 at 10 fps",
+                "must use a supported capture format, resolution and frame rate",
             ));
         }
         if !(1..=8).contains(&self.max_video_viewers) {
@@ -203,10 +237,10 @@ mod tests {
             assert!(serde_json::from_value::<ServerConfiguration>(document).is_err());
         }
         for (field, value) in [
-            ("pixel_format", serde_json::json!("YUYV")),
-            ("width", serde_json::json!(640)),
-            ("height", serde_json::json!(480)),
-            ("fps", serde_json::json!(30)),
+            ("pixel_format", serde_json::json!("RGB")),
+            ("width", serde_json::json!(1)),
+            ("height", serde_json::json!(1)),
+            ("fps", serde_json::json!(0)),
             ("extra", serde_json::json!(true)),
         ] {
             let mut document = defaults.clone();

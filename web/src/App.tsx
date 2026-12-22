@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Activity, ArrowRight, Cable, Cast, ChevronRight, Crosshair, Keyboard,
-  LogOut, Maximize, Minimize, Monitor, Mouse, MousePointer2, Radio, ShieldCheck, Terminal,
+  ArrowRight, Cast, Crosshair, Keyboard,
+  LogOut, Maximize, Minimize, Monitor, Mouse, PanelRight, Radio, Settings2, ShieldCheck, X, XCircle,
 } from 'lucide-react'
 import VideoFrame from './VideoFrame'
 import AdminSettings from './AdminSettings'
@@ -231,6 +231,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   const [displayError, setDisplayError] = useState('')
   const [role, setRole] = useState<string>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const canControl = role === 'admin' || role === 'operator'
   const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume, relinquish } =
     useControl(onSessionEnd, canControl && sequence !== null && !settingsOpen)
@@ -302,109 +303,80 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   }
 
   return <div className="console-shell">
-    <header className="topbar">
+    <header className="topbar compact-topbar">
       <div className="topbar-inner">
         <Brand />
-        <span className="topbar-divider" aria-hidden="true" />
         <span className="topbar-caption">REMOTE KVM</span>
         <Badge className="mode-badge">{hardware ? '设备代理' : simulator ? '本机模拟器' : statusMessage}</Badge>
         <div className={`connection-state ${online ? 'is-online' : ''}`}>
           <span className="status-light" />{online ? '控制通道在线' : '正在连接'}
         </div>
         <div className="topbar-actions">
-          {role === 'admin' && <Button variant="ghost" onClick={() => {
-            relinquish()
-            if (document.pointerLockElement) document.exitPointerLock()
-            setSettingsOpen(true)
-          }}>设置与用户</Button>}
           <Button variant="outline" onClick={logout}><LogOut size={15} />退出会话</Button>
         </div>
       </div>
     </header>
-    {settingsOpen ? <AdminSettings activeFps={video?.fps} onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
-      <div className="workspace-heading">
-        <div>
-          <p className="eyebrow">WORKSPACE <ChevronRight size={12} /> {hardware ? 'HARDWARE' : simulator ? 'SIMULATOR' : 'CONNECTING'}</p>
-          <h1>控制台<span className="title-dot" aria-hidden="true">.</span></h1>
-          <p className="workspace-description">{!status ? statusMessage : hardware ? '通过本机设备代理查看画面与控制目标。' : '本机模拟环境，随时准备接入你的设备。'}</p>
-        </div>
-        <div className="target-status"><Cable size={17} /><div><span className="eyebrow">TARGET DEVICE</span><strong>{!status ? statusMessage : hardware ? live ? '视频采集中' : '等待视频信号' : '未连接实机'}</strong></div></div>
-      </div>
-
-      <div className="console-grid">
-        <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
-          <div className="screen-toolbar">
-            <div className="screen-title"><span className="panel-number">01</span><Monitor size={17} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
-            <div className="screen-actions">
-              {isControl && <span className="view-state is-active"><MousePointer2 size={13} />可输入</span>}
-              {isControl && <Button variant="outline" size="sm" onClick={toggleLock} title="按 Esc 退出并暂停输入">
-                <Crosshair size={14} />{locked ? '退出指针锁' : '锁定指针'}
-              </Button>}
-              <Button variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
-                {fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-              </Button>
-            </div>
+    {settingsOpen ? <AdminSettings activeFps={video?.fps} onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace video-first-workspace">
+      <h1 className="console-title">控制台<span className="title-dot" aria-hidden="true">.</span></h1>
+      <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
+        <div className="video-stage">
+          <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
+            send={send} pause={pause} resume={resume} onFrame={setSequence} onSessionEnd={onSessionEnd} onError={setVideoError} />
+          {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
+            {videoAvailable ? videoError || '正在连接视频流…'
+              : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
+          </span></div>}
+          <div className="video-overlay-top">
+            <div className="overlay-title"><Monitor size={15} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
+            <div className={`overlay-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
           </div>
-          <div className="video-stage">
-            <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
-              send={send} pause={pause} resume={resume} onFrame={setSequence} onSessionEnd={onSessionEnd} onError={setVideoError} />
-            {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
-              {videoAvailable ? videoError || '正在连接视频流…'
-                : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
-            </span></div>}
+          <div className="floating-tools" aria-label="视频工具">
+            {isControl && <Button variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
+              <Crosshair size={17} />
+            </Button>}
+            {isControl && <Button variant="ghost" size="icon" className="release-tool" aria-label="释放控制权" title="释放控制权" onClick={pause}>
+              <XCircle size={17} />
+            </Button>}
+            <Button variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
+              {fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
+            </Button>
+            <Button variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={() => setDrawerOpen(value => !value)}>
+              {drawerOpen ? <X size={17} /> : <PanelRight size={17} />}
+            </Button>
+            {role === 'admin' && <Button variant="ghost" size="icon" aria-label="设置与用户" title="设置与用户" onClick={() => {
+              relinquish()
+              if (document.pointerLockElement) document.exitPointerLock()
+              setSettingsOpen(true)
+            }}><Settings2 size={17} /></Button>}
           </div>
-          <div className="stream-bar">
+          <div className="stream-hud">
             <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
             <span>{hardware ? 'JPEG' : 'MJPEG'}</span>
-            {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS <small>设定</small></span></>}
+            {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS</span></>}
             <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
           </div>
+          <p className="control-notice-floating" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
           {displayError && <p className="display-error" role="alert">{displayError}</p>}
-        </section>
-
-        <aside className="control-sidebar">
-          <Card className={`control-card ${isControl ? 'has-control' : ''}`}>
-            <CardHeader>
-              <div className="panel-heading"><span className="eyebrow">02 / INPUT CONTROL</span><MousePointer2 size={16} /></div>
-              <CardTitle>键鼠控制</CardTitle>
-              <div className={`control-state ${isControl ? 'is-active' : ''}`}>
-                <span className="status-light" />{controlState}
-              </div>
-              <CardDescription>{controlHint}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <p className="control-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
-              <div className="control-shortcut">{locked
-                ? <><span>退出指针锁</span><kbd>ESC</kbd></>
-                : <><span>窗口失焦时自动释放键鼠</span><ShieldCheck size={13} /></>}</div>
-            </CardContent>
-          </Card>
-          <Card className="telemetry-card">
-            <CardHeader>
-              <div className="panel-heading"><span className="eyebrow">03 / TELEMETRY</span><Activity size={16} /></div>
-              <CardTitle>{!status ? statusMessage : simulator ? '模拟器状态' : '设备状态'}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="telemetry-grid">
-                <div><dt><Keyboard size={14} />按下的键</dt><dd>{status?.hid.keys_down ?? '—'}</dd></div>
-                <div><dt><Mouse size={14} />鼠标按钮</dt><dd>{status?.hid.buttons_down ?? '—'}</dd></div>
-              </dl>
-              <dl className="telemetry-rows">
-                <div><dt>HID 报告总数</dt><dd>{status?.hid.reports ?? '—'}</dd></div>
-                {hardware
-                  ? <div><dt>采集帧号</dt><dd>{video?.seq ?? '—'}</dd></div>
-                  : <div><dt>视频连接数</dt><dd>{video?.viewers ?? '—'}</dd></div>}
-                <div><dt>心跳往返时间</dt><dd>{rtt === null ? '—' : <>{rtt}<small> ms</small></>}</dd></div>
-              </dl>
-            </CardContent>
-          </Card>
-          <div className="safety-note"><ShieldCheck size={17} /><p>输入安全保护<span>{status ? `心跳中断 ${status.lease.ttl_ms / 1000} 秒后自动释放键鼠` : '正在读取服务端租约状态'}</span></p></div>
-        </aside>
-      </div>
-      <footer className="workspace-footer">
-        <span><Terminal size={14} />{hardware ? '视频采集与 USB 键鼠通过本机设备代理传输。' : simulator ? 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。' : '等待设备信息'}</span>
-        <span className="footer-version">OhMyKVM / v0.1.0</span>
-      </footer>
+          {drawerOpen && <aside className="device-drawer" aria-label="设备状态">
+            <div className="drawer-heading"><div><span className="eyebrow">DEVICE STATUS</span><h2>{simulator ? '模拟器状态' : '设备状态'}</h2></div><Button variant="ghost" size="icon" aria-label="关闭设备状态" onClick={() => setDrawerOpen(false)}><X size={16} /></Button></div>
+            <div className={`drawer-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
+            <p className="drawer-hint">{controlHint}</p>
+            <dl className="telemetry-grid">
+              <div><dt><Keyboard size={13} />按下的键</dt><dd>{status?.hid.keys_down ?? '—'}</dd></div>
+              <div><dt><Mouse size={13} />鼠标按钮</dt><dd>{status?.hid.buttons_down ?? '—'}</dd></div>
+            </dl>
+            <dl className="telemetry-rows">
+              <div><dt>HID 报告总数</dt><dd>{status?.hid.reports ?? '—'}</dd></div>
+              <div><dt>{hardware ? '采集帧号' : '视频连接数'}</dt><dd>{hardware ? video?.seq ?? '—' : video?.viewers ?? '—'}</dd></div>
+              <div><dt>心跳往返时间</dt><dd>{rtt === null ? '—' : <>{rtt}<small> ms</small></>}</dd></div>
+              <div><dt>视频状态</dt><dd>{live ? 'LIVE' : 'WAITING'}</dd></div>
+            </dl>
+            <p className="drawer-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
+            <div className="control-shortcut">{locked ? <><span>退出指针锁</span><kbd>ESC</kbd></> : <><span>窗口失焦时自动释放键鼠</span><ShieldCheck size={13} /></>}</div>
+          </aside>}
+        </div>
+      </section>
+      <span className="footer-version video-footer-version">OhMyKVM / v0.1.0</span>
     </main>}
   </div>
 }

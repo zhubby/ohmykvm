@@ -42,7 +42,7 @@ pub fn select_mode(
     requested: &VideoMode,
     supported: &[VideoMode],
 ) -> Result<VideoMode, AgentError> {
-    if requested.pixel_format != "MJPG"
+    if !matches!(requested.pixel_format.as_str(), "MJPG" | "YUYV")
         || requested.width == 0
         || requested.height == 0
         || requested.fps == 0
@@ -149,7 +149,7 @@ impl<R: Read> JpegReader<R> {
         }
     }
 
-    fn take_v4l2_jpeg(&mut self) -> Result<Option<Vec<u8>>, AgentError> {
+    fn take_v4l2_frame(&mut self) -> Result<Option<Vec<u8>>, AgentError> {
         let mut consumed = 0;
         while self.buffer.len() - consumed >= V4L2_HEADER_BYTES {
             // Single-plane MJPG. v4l2-ctl writes the Vhdr fourcc and bytesused
@@ -170,20 +170,23 @@ impl<R: Read> JpegReader<R> {
             let Some(payload) = self.buffer.get(start..end) else {
                 break;
             };
-            match jpeg_length(payload, &self.mode) {
-                Ok(Some(length)) if length == size => {
-                    let jpeg = payload.to_vec();
-                    self.buffer.drain(..end);
-                    return Ok(Some(jpeg));
+            let frame = if self.mode.pixel_format == "MJPG" {
+                match jpeg_length(payload, &self.mode) {
+                    Ok(Some(length)) if length == size => Some(payload.to_vec()),
+                    Ok(_) | Err("invalid_jpeg") => None,
+                    Err(reason) => return Err(self.fail(reason, false)),
                 }
-                Ok(_) | Err("invalid_jpeg") => {
-                    // The packet is complete, so even a missing SOI or EOI
-                    // costs only this frame. Keep the last good frame deadline.
-                    self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
-                    consumed = end;
-                }
-                Err(reason) => return Err(self.fail(reason, false)),
+            } else {
+                yuyv_to_jpeg(payload, &self.mode).ok()
+            };
+            self.buffer.drain(..end);
+            if let Some(frame) = frame {
+                return Ok(Some(frame));
             }
+            // The packet is complete, so a malformed frame costs only this
+            // frame. Keep the last good frame deadline.
+            self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
+            consumed = 0;
         }
         self.buffer.drain(..consumed);
         Ok(None)
@@ -191,7 +194,7 @@ impl<R: Read> JpegReader<R> {
 
     fn take_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
         let jpeg = if self.v4l2_headers {
-            let Some(jpeg) = self.take_v4l2_jpeg()? else {
+            let Some(jpeg) = self.take_v4l2_frame()? else {
                 return Ok(None);
             };
             jpeg
@@ -300,6 +303,34 @@ impl<R: Read> JpegReader<R> {
         }
         Ok(None)
     }
+}
+
+fn yuyv_to_jpeg(bytes: &[u8], mode: &VideoMode) -> Result<Vec<u8>, &'static str> {
+    let expected = usize::from(mode.width)
+        .checked_mul(usize::from(mode.height))
+        .and_then(|pixels| pixels.checked_mul(2))
+        .ok_or("invalid_yuyv_dimensions")?;
+    if bytes.len() != expected || !mode.width.is_multiple_of(2) {
+        return Err("invalid_yuyv_frame");
+    }
+    let mut ycbcr = Vec::with_capacity(expected / 2 * 3);
+    let (pairs, remainder) = bytes.as_chunks::<4>();
+    debug_assert!(remainder.is_empty());
+    for pair in pairs {
+        let u = pair[1];
+        let v = pair[3];
+        ycbcr.extend_from_slice(&[pair[0], u, v, pair[2], u, v]);
+    }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 80)
+        .encode(
+            &ycbcr,
+            mode.width,
+            mode.height,
+            jpeg_encoder::ColorType::Ycbcr,
+        )
+        .map_err(|_| "yuyv_encode_failed")?;
+    Ok(jpeg)
 }
 
 #[cfg(unix)]
@@ -853,10 +884,6 @@ mod tests {
             assert!(JpegReader::new(Waiting, mode(), &[mode()], 1024, duration, now).is_err());
         }
         for candidate in [
-            VideoMode {
-                pixel_format: "YUYV".into(),
-                ..mode()
-            },
             VideoMode { width: 0, ..mode() },
             VideoMode {
                 height: 0,
@@ -868,6 +895,20 @@ mod tests {
             assert!(select_mode(&candidate, std::slice::from_ref(&candidate)).is_err());
         }
         assert!(select_mode(&mode(), &[]).is_err());
+    }
+
+    #[test]
+    fn yuyv_frames_are_converted_to_browser_jpeg() {
+        let mode = VideoMode {
+            pixel_format: "YUYV".into(),
+            width: 2,
+            height: 1,
+            fps: 30,
+        };
+        let bytes = [100, 128, 150, 128];
+        let jpeg = yuyv_to_jpeg(&bytes, &mode).unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        assert!(jpeg.ends_with(&[0xff, 0xd9]));
     }
     #[test]
     fn truncated_oversized_invalid_and_mismatched_frames_disable_until_reconnect() {

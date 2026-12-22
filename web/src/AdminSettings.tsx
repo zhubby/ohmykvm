@@ -16,6 +16,8 @@ type Configuration = {
   video_mode: { pixel_format: string; width: number; height: number; fps: number }
 }
 type ConfigurationResponse = { configuration: Configuration; active_revision?: number; restart_required: boolean }
+type VideoMode = Configuration['video_mode']
+type CapabilitiesResponse = { video?: { state?: string; value?: { modes?: VideoMode[] } } }
 const fields = [
   ['session_lifetime_seconds', '会话有效期（秒）', 300, 28800],
   ['video_write_timeout_seconds', '视频写入超时（秒）', 1, 30],
@@ -50,6 +52,7 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
   activeFps?: number; onClose: () => void; onSessionEnd: () => void
 }) {
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
+  const [videoModes, setVideoModes] = useState<VideoMode[]>([])
   const [draft, setDraft] = useState<Draft | null>(null)
   const [restart, setRestart] = useState(false)
   const [activeRevision, setActiveRevision] = useState<number | undefined>()
@@ -69,7 +72,7 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
   const requests = useRef(new Set<AbortController>())
   const heading = useRef<HTMLHeadingElement>(null)
 
-  const request = useCallback(async (path: string, options: RequestInit = {}) => {
+  const request = useCallback(async (path: string, options: RequestInit = {}, endSessionOnAuthFailure = true) => {
     const controller = new AbortController()
     requests.current.add(controller)
     try {
@@ -78,7 +81,7 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken(), ...options.headers },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       })
-      if (response.status === 401 || response.status === 403) onSessionEnd()
+      if (endSessionOnAuthFailure && (response.status === 401 || response.status === 403)) onSessionEnd()
       if (!response.ok) throw new ApiError(response.status)
       return response
     } finally {
@@ -102,6 +105,12 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
     void request('users').then(response => response.json()).then(result => {
       if (!stopped) { setUsers(result.users); setUsersLoaded(true) }
     }).catch(() => { if (!stopped) setUserError('无法读取用户列表，请关闭后重试') })
+    // Capability discovery is optional for older servers. A missing endpoint
+    // must not end an otherwise valid admin session while the settings page is
+    // loading.
+    void request('capabilities', {}, false).then(response => response.json()).then((result: CapabilitiesResponse) => {
+      if (!stopped) setVideoModes(result.video?.value?.modes ?? [])
+    }).catch(() => { /* Capability discovery is optional on old servers. */ })
     const current = requests.current
     return () => { stopped = true; current.forEach(controller => controller.abort()) }
   }, [request, acceptConfiguration])
@@ -206,7 +215,28 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
                 disabled={pending} onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
               <small className="font-mono text-[11px] font-normal text-[#90a7b4]">{minimum}–{maximum}</small>
             </Label>)}</div>
-            <p className="my-6 rounded-md border border-[#354852] bg-[#080f14] px-3 py-3 font-mono text-xs leading-6 text-[#b6cad4]">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {activeFps ?? '—'} FPS</p>
+            <fieldset className="my-6 grid gap-4 rounded-md border border-[#354852] bg-[#080f14] p-3">
+              <legend className="px-1 font-mono text-[10px] tracking-[0.14em] text-[#57f3e7]">VIDEO MODE</legend>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Label className="grid gap-2">视频格式<Select value={configuration.video_mode.pixel_format} disabled={pending || !videoModes.length}
+                  onChange={event => { const next = videoModes.find(mode => mode.pixel_format === event.target.value && mode.width === configuration.video_mode.width && mode.height === configuration.video_mode.height) ?? videoModes.find(mode => mode.pixel_format === event.target.value); if (next) setConfiguration({ ...configuration, video_mode: next }) }}>
+                  {[...new Set(videoModes.map(mode => mode.pixel_format))].map(format => <option key={format} value={format}>{format}</option>)}
+                  {!videoModes.length && <option value={configuration.video_mode.pixel_format}>{configuration.video_mode.pixel_format}</option>}
+                </Select></Label>
+                <Label className="grid gap-2">视频分辨率<Select value={`${configuration.video_mode.width}x${configuration.video_mode.height}`} disabled={pending || !videoModes.length}
+                  onChange={event => { const [width, height] = event.target.value.split('x').map(Number); const next = videoModes.find(mode => mode.pixel_format === configuration.video_mode.pixel_format && mode.width === width && mode.height === height); if (next) setConfiguration({ ...configuration, video_mode: next }) }}>
+                  {[...new Map(videoModes.filter(mode => mode.pixel_format === configuration.video_mode.pixel_format).map(mode => [`${mode.width}x${mode.height}`, mode])).values()].map(mode => <option key={`${mode.width}x${mode.height}`} value={`${mode.width}x${mode.height}`}>{mode.width} × {mode.height}</option>)}
+                  {!videoModes.length && <option value={`${configuration.video_mode.width}x${configuration.video_mode.height}`}>{configuration.video_mode.width} × {configuration.video_mode.height}</option>}
+                </Select></Label>
+                <Label className="grid gap-2">视频帧率<Select value={String(configuration.video_mode.fps)} disabled={pending || !videoModes.length}
+                  onChange={event => { const next = videoModes.find(mode => mode.pixel_format === configuration.video_mode.pixel_format && mode.width === configuration.video_mode.width && mode.height === configuration.video_mode.height && mode.fps === Number(event.target.value)); if (next) setConfiguration({ ...configuration, video_mode: next }) }}>
+                  {videoModes.filter(mode => mode.pixel_format === configuration.video_mode.pixel_format && mode.width === configuration.video_mode.width && mode.height === configuration.video_mode.height).map(mode => <option key={mode.fps} value={mode.fps}>{mode.fps} FPS</option>)}
+                  {!videoModes.length && <option value={configuration.video_mode.fps}>{configuration.video_mode.fps} FPS</option>}
+                </Select></Label>
+              </div>
+              <p className="m-0 font-mono text-[11px] leading-5 text-[#90a7b4]">当前运行 {activeFps ?? '—'} FPS。保存后需重启服务，采集代理会使用同一模式。</p>
+              <p className="m-0 font-mono text-[11px] leading-5 text-[#90a7b4]">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {activeFps ?? configuration.video_mode.fps} FPS</p>
+            </fieldset>
             <Button type="submit" disabled={pending}><Save size={15} aria-hidden="true" />保存设置</Button>
           </form> : !configError && <p className="text-sm text-[#a8bdc8]" role="status">正在读取设置</p>}
           {configError && <p className="mt-4 rounded-md border border-[#ff8a80]/40 bg-[#351c22] p-3 text-sm leading-6 text-[#ffb1aa]" role="alert">{configError}</p>}
