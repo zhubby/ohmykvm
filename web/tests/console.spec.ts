@@ -103,7 +103,7 @@ test('采集代理离线时隐藏旧画面，恢复后重新连接', async ({ pa
   await expect(page.getByText('设备代理', { exact: true })).toBeVisible()
   offline = true
   await expect(image(page)).toBeHidden()
-  await expect(image(page)).not.toHaveAttribute('src', '/video/stream.mjpeg')
+  await expect(image(page)).not.toHaveAttribute('src')
   await expect(claim(page)).toBeDisabled()
   offline = false
   await expect(image(page)).toBeVisible()

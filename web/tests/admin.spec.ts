@@ -16,8 +16,20 @@ async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
     video: { seq: 1, width: 1280, height: 720, fps: 10, viewers: 1 },
     hid: { keys_down: 0, buttons_down: 0, reports: 0 }, lease: { active: false, ttl_ms: 2500 },
   } }))
-  await page.route('**/video/stream.mjpeg', route => route.fulfill({ contentType: 'image/svg+xml',
-    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="#102030"/></svg>' }))
+  await page.addInitScript(() => {
+    const original = window.fetch
+    window.fetch = async (input, init) => {
+      if (input !== '/video/stream.mjpeg') return original(input, init)
+      const jpeg = atob(document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
+      return new Response(new ReadableStream({
+        start(controller) {
+          const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\nX-Frame-Seq: 1\r\n\r\n${jpeg}\r\n`
+          controller.enqueue(Uint8Array.from(part, c => c.charCodeAt(0)))
+          init?.signal?.addEventListener('abort', () => controller.close())
+        },
+      }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' } })
+    }
+  })
   await page.routeWebSocket('**/api/v1/control/ws', socket => {
     socket.send(JSON.stringify({ type: 'ready', connection_id: 'mock-connection' }))
     socket.onMessage(message => control.messages.push(String(message)))
@@ -58,7 +70,7 @@ test('管理员管理入口会归还控制权，窄屏设置保留固定视频�
   expect(control.grants).toBe(1)
   expect(control.messages.some(message => JSON.parse(message).type === 'release_all')).toBe(true)
   await expect(page.getByText('固定视频模式 MJPG · 1280 × 720 · 10 FPS')).toBeVisible()
-  await expect(page.getByRole('img', { name: '模拟目标机视频' })).toHaveCount(0)
+  await expect(page.getByRole('img', { name: '目标机视频' })).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.getByRole('button', { name: '返回控制台' }).click()
   await expect(page.getByRole('button', { name: '取得控制权' })).toBeEnabled()

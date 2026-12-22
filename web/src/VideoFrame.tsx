@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { KeyboardEvent, Ref } from 'react'
+import { playMjpeg } from './mjpeg'
 
 type Props = {
   ref?: Ref<HTMLDivElement>
@@ -7,8 +8,9 @@ type Props = {
   isControl: boolean
   send: (type: string, payload?: Record<string, unknown>) => void
   relinquish: () => void
-  onVideoState: (live: boolean) => void
-  videoSequence?: number
+  live: boolean
+  onFrame: (sequence: number | null) => void
+  onSessionEnd: () => void
 }
 
 // USB HID keyboard page (0x07). Named rows follow usage order, independent of layout.
@@ -33,14 +35,12 @@ function relative(value: number) {
   return Math.max(-127, Math.min(127, Math.round(value)))
 }
 
-export default function VideoFrame({ ref, available, isControl, send, relinquish, onVideoState, videoSequence }: Props) {
+export default function VideoFrame({ ref, available, isControl, send, relinquish, live, onFrame, onSessionEnd }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
+  const [dark, setDark] = useState(false)
   const keys = useRef(new Set<number>())
   const buttons = useRef(new Set<number>())
-  const [live, setLive] = useState(false)
-  const latestSequence = useRef<number | null>(videoSequence ?? null)
-  latestSequence.current = videoSequence ?? null
   const active = isControl && live && available
   useImperativeHandle(ref, () => frame.current!, [])
 
@@ -50,57 +50,9 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
     buttons.current.clear()
   }, [isControl, send])
 
-  useEffect(() => { onVideoState(live) }, [live, onVideoState])
-
   useEffect(() => {
-    const img = image.current!
-    let stopped = false
-    let retry: number | undefined
-    let generation = 0
-    let lastSequence = latestSequence.current
-    let lastAdvance = performance.now()
-    const connect = () => {
-      if (stopped || !available) return
-      // A failed multipart response can stay cached by the browser. A unique
-      // query value forces a fresh authenticated request after a disconnect.
-      img.src = `/video/stream.mjpeg?stream=${Date.now()}-${++generation}`
-    }
-    const scheduleReconnect = () => {
-      if (stopped || retry !== undefined) return
-      setLive(false)
-      retry = window.setTimeout(() => {
-        retry = undefined
-        connect()
-      }, 100)
-    }
-    if (!available) {
-      img.removeAttribute('src')
-      setLive(false)
-      return () => { stopped = true }
-    }
-    connect()
-    // Chromium can lose a multipart stream without firing an image error.
-    // When the decoded frame is gone, restart with a cache-busting URL.
-    const timer = window.setInterval(() => {
-      const sequence = latestSequence.current
-      if (sequence !== null && sequence !== lastSequence) {
-        lastSequence = sequence
-        lastAdvance = performance.now()
-      }
-      if (img.naturalWidth === 0 || img.naturalHeight === 0 ||
-          (img.naturalWidth > 0 && sequence !== null && performance.now() - lastAdvance > 4000)) {
-        scheduleReconnect()
-        lastAdvance = performance.now()
-      }
-    }, 1000)
-    img.onerror = scheduleReconnect
-    return () => {
-      stopped = true
-      window.clearInterval(timer)
-      if (retry !== undefined) window.clearTimeout(retry)
-      img.onerror = null
-    }
-  }, [available])
+    if (available) return playMjpeg(image.current!, onFrame, onSessionEnd, setDark)
+  }, [available, onFrame, onSessionEnd])
 
   useEffect(() => {
     const element = frame.current!
@@ -181,12 +133,10 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
       <img
         ref={image}
         alt="目标机视频"
-        src={available ? "/video/stream.mjpeg" : undefined}
         draggable={false}
         style={{ visibility: live && available ? 'visible' : 'hidden' }}
-        onLoad={() => setLive(available)}
-        onError={() => setLive(false)}
       />
+      {live && dark && <span className="video-dark" role="status">持续收到黑帧，请检查目标机是否休眠或 HDMI 输出是否正常</span>}
     </div>
   )
 }

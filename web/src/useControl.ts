@@ -27,6 +27,8 @@ function leaseRequest(method: 'POST' | 'DELETE', body: Record<string, string>) {
 
 export function useControl(onSessionEnd: () => void) {
   const [status, setStatus] = useState<Status | null>(null)
+  const [mode, setMode] = useState<string>()
+  const [statusFailed, setStatusFailed] = useState(false)
   const [online, setOnline] = useState(false)
   const [pending, setPending] = useState(false)
   const [isControl, setIsControl] = useState(false)
@@ -75,7 +77,7 @@ export function useControl(onSessionEnd: () => void) {
 
   const claim = async () => {
     const target = connection.current
-    if (!target || pending || lease.current) return
+    if (!status || !target || pending || lease.current) return
     const ticket = ++attempt.current
     setPending(true)
     try {
@@ -158,14 +160,19 @@ export function useControl(onSessionEnd: () => void) {
         if (stopped) return
         if (response.status === 401) return onSessionEnd()
         if (!response.ok) throw new Error()
-        const current = await response.json()
-        if (!stopped) setStatus(current)
+        const current: Status = await response.json()
+        if (stopped) return
+        if (!current?.video || !current.hid || !current.lease) throw new Error()
+        setStatus(current)
+        setMode(current.mode)
+        setStatusFailed(false)
       } catch {
-        // A transient status request failure must not discard the last valid
-        // device mode or tear down a healthy MJPEG stream. The WebSocket has
-        // its own reconnect and lease safety path. Keep polling until the
-        // status endpoint recovers, and only end the session on an explicit
-        // 401 response above.
+        if (stopped) return
+        // Stale telemetry cannot authorize input. Keep the last known device
+        // mode and let the authenticated video stream run independently.
+        setStatus(null)
+        setStatusFailed(true)
+        relinquish()
       }
       if (!stopped) timer = window.setTimeout(refresh, 800)
     }
@@ -194,5 +201,5 @@ export function useControl(onSessionEnd: () => void) {
     return () => window.clearInterval(timer)
   }, [isControl, send])
 
-  return { status, online, pending, isControl, notice, rtt, send, claim, relinquish }
+  return { status, mode, statusFailed, online, pending, isControl, notice, rtt, send, claim, relinquish }
 }

@@ -81,6 +81,7 @@ svg { flex: none; }
 .video-frame[tabindex="0"]:focus img { outline: 2px solid var(--cyan); outline-offset: -2px; }
 .video-connecting { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 14px; background: #050c11; color: #b2c9d4; font-size: 13px; }
 .video-connecting svg { color: var(--cyan); }
+.video-dark { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 94%; padding: 6px 12px; border-radius: 4px; color: #f2c574; background: #10191fe6; text-align: center; font-size: 12px; pointer-events: none; }
 .stream-bar { display: flex; align-items: center; gap: 17px; min-height: 46px; padding: 11px 17px; border-top: 1px solid #354852; color: #b9cbd5; font-family: var(--mono); font-size: 10px; letter-spacing: .025em; }
 .stream-state { display: flex; align-items: center; gap: 7px; color: #f2c574; font-size: 9px; font-weight: 600; letter-spacing: .1em; }
 .stream-state.is-live { color: var(--cyan); }

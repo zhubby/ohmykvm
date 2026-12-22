@@ -1,0 +1,132 @@
+import { expect, test } from '@playwright/test'
+
+test('状态请求异常不打断视频，释放输入，恢复后只读，401 结束会话', async ({ page }) => {
+  let statusCode = 503
+  let failures = 0
+  let streams = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/video/stream.mjpeg') streams++
+  })
+  await page.route('**/api/v1/status', async route => {
+    if (statusCode !== 200) {
+      failures++
+      return route.fulfill({ status: statusCode, body: '' })
+    }
+    const status = await (await route.fetch()).json()
+    await route.fulfill({ json: { ...status, mode: 'hardware' } })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const image = page.getByAltText('目标机视频')
+  const claim = page.getByRole('button', { name: '取得控制权' })
+  await expect.poll(() => failures).toBeGreaterThan(0)
+  await expect(image).toBeVisible()
+  await expect(page.locator('.workspace')).not.toContainText(/SIMULATOR|采集代理离线/)
+  await expect(claim).toBeDisabled()
+
+  statusCode = 200
+  await claim.click()
+  await expect(page.getByRole('button', { name: '归还控制权' })).toBeVisible()
+  await page.locator('.video-frame').click()
+  await page.keyboard.down('a')
+  const state = async () => (await page.request.get('/api/v1/status')).json()
+  await expect.poll(state).toMatchObject({ hid: { keys_down: 1 } })
+
+  failures = 0
+  statusCode = 503
+  await expect.poll(state).toMatchObject({ lease: { active: false }, hid: { keys_down: 0 } })
+  await expect(claim).toBeDisabled()
+  const sequence = () => page.locator('.stream-sequence').innerText().then(text => Number(text.slice(1)))
+  const before = await sequence()
+  // Keep status stale past the old four-second watchdog.
+  await expect.poll(() => failures, { timeout: 8000 }).toBeGreaterThanOrEqual(7)
+  await expect(page.getByText('设备代理', { exact: true })).toBeVisible()
+  await expect(image).toBeVisible()
+  expect(await sequence()).toBeGreaterThan(before)
+  expect(streams).toBe(1)
+  statusCode = 200
+  await expect(claim).toBeEnabled()
+  statusCode = 401
+  await expect(page.getByText('会话已结束')).toBeVisible()
+  await expect(image).toHaveCount(0)
+})
+
+test('慢首帧后冻结与 EOF 均自动重连，画面和帧号随收到的 JPEG 更新', async ({ page }) => {
+  let capture = 9000
+  await page.route('**/api/v1/status', async route => {
+    const status = await (await route.fetch()).json()
+    status.video.seq = ++capture
+    await route.fulfill({ json: status })
+  })
+  await page.addInitScript(() => {
+    const original = window.fetch
+    let connections = 0
+    window.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (new URL(url, location.href).pathname !== '/video/stream.mjpeg') return original(input, init)
+      const attempt = ++connections
+      const signal = input instanceof Request ? input.signal : init?.signal
+      const body = new ReadableStream({
+        start(controller) {
+          signal?.addEventListener('abort', () => controller.error(signal?.reason))
+          const frame = (seq: number, colour: string) => {
+            if (signal?.aborted) return
+            const canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 8
+            const context = canvas.getContext('2d')!
+            context.fillStyle = colour
+            context.fillRect(0, 0, 8, 8)
+            const jpeg = atob(canvas.toDataURL('image/jpeg').split(',')[1])
+            const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\nX-Frame-Seq: ${seq}\r\n\r\n${jpeg}\r\n`
+            // Split the boundary, headers, JPEG payload and final CRLF.
+            for (const chunk of [part.slice(0, 2), part.slice(2, 51), part.slice(51, 123), part.slice(123, -1), part.slice(-1)]) {
+              controller.enqueue(Uint8Array.from(chunk, c => c.charCodeAt(0)))
+            }
+          }
+          if (attempt === 1) {
+            setTimeout(() => frame(1, 'red'), 1600)
+          } else if (attempt === 2) {
+            frame(2, 'black')
+            controller.close()
+          } else {
+            frame(3, 'lime')
+            window.addEventListener('next-frame', () => frame(4, 'blue'), { once: true })
+            window.addEventListener('dark-frames', () => {
+              let seq = 4
+              let colour = '#070707'
+              window.addEventListener('wake', () => { colour = 'red' }, { once: true })
+              const timer = setInterval(() => frame(++seq, colour), 150)
+              signal?.addEventListener('abort', () => clearInterval(timer))
+            }, { once: true })
+          }
+        },
+      })
+      return new Response(body, { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' } })
+    }
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const image = page.getByAltText('目标机视频')
+  const expectFrame = async (number: number, channel: number) => {
+    await expect(page.locator('.stream-sequence')).toHaveText('#' + String(number).padStart(6, '0'), { timeout: 15_000 })
+    await expect(image).toBeVisible()
+    const pixel = await image.evaluate(element => {
+      const context = document.createElement('canvas').getContext('2d')!
+      context.drawImage(element as HTMLImageElement, 0, 0)
+      return Array.from(context.getImageData(0, 0, 1, 1).data)
+    })
+    expect(pixel.slice(0, 3).map(value => value > 230)).toEqual([0, 1, 2].map(index => index === channel))
+  }
+  await expectFrame(1, 0)
+  const first = capture
+  await expectFrame(3, 1)
+  expect(capture).toBeGreaterThan(first)
+  await page.evaluate(() => window.dispatchEvent(new Event('next-frame')))
+  await expectFrame(4, 2)
+  const warning = page.getByText(/持续收到黑帧/)
+  await expect(warning).toBeHidden()
+  await page.evaluate(() => window.dispatchEvent(new Event('dark-frames')))
+  await expect(warning).toBeVisible()
+  await expect(image).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('wake')))
+  await expect(warning).toBeHidden()
+  await expect(image).toBeVisible()
+})

@@ -224,8 +224,8 @@ function AuthForm({ initialized, onSuccess, onInitialized }: {
 }
 
 function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: () => void }) {
-  const { status, online, pending, isControl, notice, rtt, send, claim, relinquish } = useControl(onSessionEnd)
-  const [live, setLive] = useState(false)
+  const { status, mode, statusFailed, online, pending, isControl, notice, rtt, send, claim, relinquish } = useControl(onSessionEnd)
+  const [sequence, setSequence] = useState<number | null>(null)
   const [locked, setLocked] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [displayError, setDisplayError] = useState('')
@@ -235,8 +235,11 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   const frame = useRef<HTMLDivElement>(null)
   const occupied = !isControl && status?.lease.active
   const video = status?.video
-  const hardware = status?.mode === "hardware"
-  const videoAvailable = !!status && (!video?.state || video.state === "available")
+  const hardware = mode === 'hardware'
+  const simulator = mode === 'simulator'
+  const statusMessage = statusFailed ? '设备状态重连中' : '正在获取设备状态'
+  const videoAvailable = !video?.state || video.state === 'available'
+  const live = videoAvailable && sequence !== null && !settingsOpen
 
   useEffect(() => {
     const controller = new AbortController()
@@ -260,8 +263,8 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
   }, [])
 
   useEffect(() => {
-    if (!live && isControl) relinquish()
-  }, [live, isControl, relinquish])
+    if (!live && (isControl || pending)) relinquish()
+  }, [live, isControl, pending, relinquish])
 
   const toggleLock = async () => {
     setDisplayError('')
@@ -292,7 +295,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         <Brand />
         <span className="topbar-divider" aria-hidden="true" />
         <span className="topbar-caption">REMOTE KVM</span>
-        <Badge className="mode-badge">{hardware ? '设备代理' : '本机模拟器'}</Badge>
+        <Badge className="mode-badge">{hardware ? '设备代理' : simulator ? '本机模拟器' : statusMessage}</Badge>
         <div className={`connection-state ${online ? 'is-online' : ''}`}>
           <span className="status-light" />{online ? '控制通道在线' : '正在连接'}
         </div>
@@ -309,17 +312,17 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
     {settingsOpen ? <AdminSettings onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
       <div className="workspace-heading">
         <div>
-          <p className="eyebrow">WORKSPACE <ChevronRight size={12} /> {hardware ? 'HARDWARE' : 'SIMULATOR'}</p>
+          <p className="eyebrow">WORKSPACE <ChevronRight size={12} /> {hardware ? 'HARDWARE' : simulator ? 'SIMULATOR' : 'CONNECTING'}</p>
           <h1>控制台<span className="title-dot" aria-hidden="true">.</span></h1>
-          <p className="workspace-description">{hardware ? '通过本机设备代理查看画面与控制目标。' : '本机模拟环境，随时准备接入你的设备。'}</p>
+          <p className="workspace-description">{!status ? statusMessage : hardware ? '通过本机设备代理查看画面与控制目标。' : '本机模拟环境，随时准备接入你的设备。'}</p>
         </div>
-        <div className="target-status"><Cable size={17} /><div><span className="eyebrow">TARGET DEVICE</span><strong>{hardware ? '硬件兼容性待验收' : '未连接实机'}</strong></div></div>
+        <div className="target-status"><Cable size={17} /><div><span className="eyebrow">TARGET DEVICE</span><strong>{!status ? statusMessage : hardware ? '硬件兼容性待验收' : '未连接实机'}</strong></div></div>
       </div>
 
       <div className="console-grid">
         <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
           <div className="screen-toolbar">
-            <div className="screen-title"><span className="panel-number">01</span><Monitor size={17} /><h2>{hardware ? '采集画面' : '模拟画面'}</h2></div>
+            <div className="screen-title"><span className="panel-number">01</span><Monitor size={17} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
             <div className="screen-actions">
               <span className={`view-state ${isControl ? 'is-active' : ''}`}>{isControl ? <MousePointer2 size={13} /> : <Eye size={13} />}{isControl ? '可输入' : '只读'}</span>
               {isControl && <Button variant="outline" size="sm" onClick={toggleLock} title="按 Esc 退出并归还控制权">
@@ -331,14 +334,15 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
             </div>
           </div>
           <div className="video-stage">
-            <VideoFrame videoSequence={video?.seq} available={videoAvailable} ref={frame} isControl={isControl} send={send} relinquish={relinquish} onVideoState={setLive} />
-            {!live && <div className="video-connecting"><Radio size={24} /><span>{videoAvailable ? '正在连接视频流…' : '采集代理离线，等待恢复'}</span></div>}
+            <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
+              send={send} relinquish={relinquish} onFrame={setSequence} onSessionEnd={onSessionEnd} />
+            {!live && <div className="video-connecting"><Radio size={24} /><span>{videoAvailable ? '正在连接视频流…' : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}</span></div>}
           </div>
           <div className="stream-bar">
             <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
             <span>MJPEG</span>
             {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS <small>设定</small></span></>}
-            <span className="stream-sequence">{live && video ? '#' + String(video.seq).padStart(6, '0') : '等待画面'}</span>
+            <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
           </div>
           {displayError && <p className="display-error" role="alert">{displayError}</p>}
         </section>
@@ -361,7 +365,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
                 : <Button className="claim-button w-full" size="lg" disabled={!online || !live || !status || occupied || pending} onClick={claim}>
                     <LockKeyhole size={17} />{pending ? '正在申请' : '取得控制权'}<ArrowRight size={16} />
                   </Button>}
-              <p className="control-notice" role="status">{notice}</p>
+              <p className="control-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
               <div className="control-shortcut">{locked
                 ? <><span>退出指针锁并归还控制权</span><kbd>ESC</kbd></>
                 : <><span>窗口失焦时自动归还控制权</span><ShieldCheck size={13} /></>}</div>
@@ -370,7 +374,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           <Card className="telemetry-card">
             <CardHeader>
               <div className="panel-heading"><span className="eyebrow">03 / TELEMETRY</span><Activity size={16} /></div>
-              <CardTitle>{hardware ? '设备状态' : '模拟器状态'}</CardTitle>
+              <CardTitle>{!status ? statusMessage : simulator ? '模拟器状态' : '设备状态'}</CardTitle>
             </CardHeader>
             <CardContent>
               <dl className="telemetry-grid">
@@ -388,7 +392,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         </aside>
       </div>
       <footer className="workspace-footer">
-        <span><Terminal size={14} />{hardware ? '画面和输入通过本机设备代理传输，真实设备兼容性需单独验收。' : 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。'}</span>
+        <span><Terminal size={14} />{hardware ? '画面和输入通过本机设备代理传输，真实设备兼容性需单独验收。' : simulator ? 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。' : '等待设备信息'}</span>
         <span className="footer-version">OHMYKVM / v0.1.0</span>
       </footer>
     </main>}
