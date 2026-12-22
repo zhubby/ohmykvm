@@ -412,15 +412,16 @@ async fn local_only(State(state): State<AppState>, request: Request, next: Next)
 }
 
 fn cookie(headers: &HeaderMap) -> Option<String> {
+    // HTTP/2 may split a Cookie field into several fields (RFC 9113 §8.2.3).
+    // Search in wire order, just as for a single semicolon-separated field.
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .find_map(|c| {
-            c.trim()
-                .strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
-                .map(str::to_owned)
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == SESSION_COOKIE_NAME).then(|| value.to_owned())
         })
 }
 

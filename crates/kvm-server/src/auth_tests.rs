@@ -60,6 +60,51 @@ fn cookies(response: &Response) -> (String, String) {
 }
 
 #[tokio::test]
+async fn split_cookie_fields_preserve_http2_login_and_logout() {
+    let app = router(new_state(true, KEY).unwrap());
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/v1/auth/login", json!({}), None, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let (cookies, csrf) = cookies(&response);
+    let split_request = |method, path, token| {
+        let mut req = request(method, path, json!({}), Some("theme=dark"), token);
+        *req.version_mut() = axum::http::Version::HTTP_2;
+        for pair in cookies.split("; ") {
+            req.headers_mut()
+                .append(header::COOKIE, pair.parse().unwrap());
+        }
+        req
+    };
+    for path in ["/api/v1/me", "/api/v1/status", "/video/stream.mjpeg"] {
+        let response = app
+            .clone()
+            .oneshot(split_request("GET", path, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+    for (token, expected) in [
+        (None, StatusCode::FORBIDDEN),
+        (Some(csrf.as_str()), StatusCode::NO_CONTENT),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(split_request("POST", "/api/v1/auth/logout", token))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let response = app
+        .oneshot(split_request("GET", "/api/v1/me", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn initialization_password_auth_audit_restart_and_logout_are_persistent() {
     let path = std::env::temp_dir().join(format!("ohmykvm-auth-{}.sqlite3", Uuid::new_v4()));
     let state = state_with_database(false, KEY, storage::Database::open(&path).unwrap()).unwrap();
