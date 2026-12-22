@@ -57,6 +57,9 @@ for (const viewport of viewports) {
     const logout = page.getByRole('button', { name: '退出会话', exact: true })
 
     await expect(title).toBeVisible()
+    await expect(page).toHaveTitle(/^OhMyKVM \/ /)
+    await expect(page.locator('.topbar .brand-name')).toHaveText('OhMyKVM')
+    await expect(page.locator('.footer-version')).toHaveText(/^OhMyKVM \/ v/)
     await expect(image).toHaveJSProperty('naturalWidth', 1280)
     await expect(owner).toBeVisible()
     await expect(lock).toBeEnabled()
@@ -98,6 +101,10 @@ for (const viewport of viewports.slice(0, 2)) {
 
     const title = page.getByRole('heading', { name: '本机登录', exact: true })
     await expect(title).toBeVisible()
+    await expect(page).toHaveTitle(/^OhMyKVM \/ /)
+    const intro = page.getByRole('region', { name: 'OhMyKVM 远程控制', exact: true })
+    await expect(intro.locator('.brand-name')).toHaveText('OhMyKVM')
+    await expect(intro.locator('.auth-intro-footer')).toContainText('OhMyKVM')
     await expect(page.getByLabel('账号', { exact: true })).toBeEnabled()
     await expect(page.getByLabel('密码', { exact: true })).toBeEnabled()
     expect(await contrast(title), 'Authentication heading contrast').toBeGreaterThanOrEqual(7)

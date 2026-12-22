@@ -132,7 +132,7 @@ for _ in {1..100}; do
     kill -0 "$server_pid" 2>/dev/null || { printf 'simulator server failed to start\n' >&2; exit 1; }
     # The startup line is emitted only after this process binds its listener.
     # An unrelated server already using this port must not satisfy readiness.
-    if grep -Fq "ohmykvm listening on http://$ADDRESS" "$log" &&
+    if grep -Fq "OhMyKVM listening on http://$ADDRESS" "$log" &&
         curl --silent --show-error --fail --connect-timeout 1 --max-time 2 "http://$ADDRESS/healthz" >/dev/null 2>&1; then
         ready=1
         break

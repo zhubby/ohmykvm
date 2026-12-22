@@ -155,7 +155,7 @@ fn draw_static_background(rgb: &mut [u8]) {
         line(rgb, 625, y, 655, y, (96, 137, 143));
     }
 
-    text(rgb, 92, 224, "OHMYKVM", 5, (231, 239, 236));
+    text(rgb, 92, 224, "OhMyKVM", 5, (231, 239, 236));
     text(
         rgb,
         92,

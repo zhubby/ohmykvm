@@ -73,6 +73,9 @@ class DebianPackageTests(unittest.TestCase):
         self.assertEqual(members["debian-binary"], b"2.0\n")
         with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as archive:
             control = archive.extractfile("control").read().decode()
+            self.assertIn("Package: ohmykvm", control.splitlines())
+            self.assertIn("Description: OhMyKVM remote KVM control plane", control.splitlines())
+            self.assertIn("Maintainer: OhMyKVM maintainers", control)
             self.assertIn("Architecture: arm64", control)
             self.assertIn("Depends: systemd, python3 (>= 3.9)", control)
             self.assertIn("Suggests: v4l-utils", control)

@@ -1,5 +1,5 @@
 [Unit]
-Description=ohmykvm isolated Linux V4L2 capture agent
+Description=OhMyKVM isolated Linux V4L2 capture agent
 Before=ohmykvm.service
 
 [Service]

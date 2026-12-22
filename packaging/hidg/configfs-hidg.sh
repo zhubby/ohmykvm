@@ -8,8 +8,8 @@ GADGET_DIR="$CONFIGFS_ROOT/$GADGET_NAME"
 HID_VID=${OHMYKVM_HID_VID:-0x1d6b}
 HID_PID=${OHMYKVM_HID_PID:-0x0104}
 SERIAL=${OHMYKVM_HID_SERIAL:-ohmykvm-sim}
-MANUFACTURER=${OHMYKVM_HID_MANUFACTURER:-ohmykvm (development)}
-PRODUCT=${OHMYKVM_HID_PRODUCT:-ohmykvm keyboard and mouse}
+MANUFACTURER=${OHMYKVM_HID_MANUFACTURER:-OhMyKVM (development)}
+PRODUCT=${OHMYKVM_HID_PRODUCT:-OhMyKVM keyboard and mouse}
 DRY_RUN=0
 
 usage() {
@@ -77,7 +77,7 @@ setup() {
     write_value "$SERIAL" "$GADGET_DIR/strings/0x409/serialnumber"
     write_value "$MANUFACTURER" "$GADGET_DIR/strings/0x409/manufacturer"
     write_value "$PRODUCT" "$GADGET_DIR/strings/0x409/product"
-    write_value 'ohmykvm' "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+    write_value 'OhMyKVM' "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
     write_value '250' "$GADGET_DIR/configs/c.1/MaxPower"
 
     run mkdir -p "$GADGET_DIR/functions/hid.keyboard" "$GADGET_DIR/functions/hid.mouse"

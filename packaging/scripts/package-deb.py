@@ -165,7 +165,7 @@ def control_text(package: str, version: str, architecture: str, maintainer: str,
         f"Depends: {depends}\n"
         f"Suggests: {suggests}\n"
         f"Installed-Size: {installed_size}\n"
-        "Description: ohmykvm remote KVM control plane\n"
+        "Description: OhMyKVM remote KVM control plane\n"
         " Remote KVM control plane with simulator and Linux hardware adapters.\n"
     ).encode("utf-8")
 
@@ -201,7 +201,7 @@ def build(
     version: str,
     architecture: str = "",
     package: str = "ohmykvm",
-    maintainer: str = "ohmykvm maintainers <maintainers@example.invalid>",
+    maintainer: str = "OhMyKVM maintainers <maintainers@example.invalid>",
     depends: str = "systemd, python3 (>= 3.9)",
     suggests: str = "v4l-utils",
     validate_elf: bool = True,
@@ -314,7 +314,7 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--architecture", default="")
     parser.add_argument("--package", default="ohmykvm")
-    parser.add_argument("--maintainer", default="ohmykvm maintainers <maintainers@example.invalid>")
+    parser.add_argument("--maintainer", default="OhMyKVM maintainers <maintainers@example.invalid>")
     parser.add_argument("--depends", default="systemd, python3 (>= 3.9)")
     parser.add_argument("--suggests", default="v4l-utils")
     parser.add_argument("--allow-non-elf", action="store_true", help="allow fixture binaries, never use for a release")

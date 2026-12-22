@@ -21,7 +21,7 @@ function csrfToken() {
 function Brand() {
   return <div className="brand">
     <span className="brand-mark"><Cast size={22} strokeWidth={2} /></span>
-    <span className="brand-name">ohmy<span>kvm</span></span>
+    <span className="brand-name">OhMy<span>KVM</span></span>
   </div>
 }
 
@@ -108,7 +108,7 @@ export default function App() {
   }
   const credentialsRequired = session === 'closed' && authInfo && !authInfo.dev_mode
   return <main className="auth-shell">
-    <section className="auth-intro" aria-label="ohmykvm 远程控制">
+    <section className="auth-intro" aria-label="OhMyKVM 远程控制">
       <Brand />
       <div className="auth-intro-copy">
         <span className="eyebrow"><span className="status-light" /> REMOTE KVM / CONTROL PLANE</span>
@@ -116,7 +116,7 @@ export default function App() {
         <p>视频、键盘与鼠标，汇聚于一个控制台。<br />连接目标设备，开始你的远程会话。</p>
         <div className="auth-features"><span><Monitor size={16} />实时画面</span><span><Keyboard size={16} />键鼠协同</span><span><ShieldCheck size={16} />权限管理</span></div>
       </div>
-      <div className="auth-intro-footer"><span>OHMYKVM</span><span>REMOTE ACCESS / v0.1.0</span></div>
+      <div className="auth-intro-footer"><span>OhMyKVM</span><span>REMOTE ACCESS / v0.1.0</span></div>
     </section>
     <section className="auth-panel" aria-label="会话认证">
       {credentialsRequired
@@ -403,7 +403,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
       </div>
       <footer className="workspace-footer">
         <span><Terminal size={14} />{hardware ? '视频采集与 USB 键鼠通过本机设备代理传输。' : simulator ? 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。' : '等待设备信息'}</span>
-        <span className="footer-version">OHMYKVM / v0.1.0</span>
+        <span className="footer-version">OhMyKVM / v0.1.0</span>
       </footer>
     </main>}
   </div>

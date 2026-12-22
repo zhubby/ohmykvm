@@ -1,5 +1,5 @@
 [Unit]
-Description=ohmykvm remote KVM control plane
+Description=OhMyKVM remote KVM control plane
 After=network-online.target
 Wants=network-online.target
 

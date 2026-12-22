@@ -1,5 +1,5 @@
 [Unit]
-Description=ohmykvm independently timed USB HID agent
+Description=OhMyKVM independently timed USB HID agent
 Requires=ohmykvm-hid.service
 After=ohmykvm-hid.service
 Before=ohmykvm.service

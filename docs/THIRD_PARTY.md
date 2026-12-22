@@ -1,6 +1,6 @@
 # Third-party licenses and notices
 
-ohmykvm is licensed under Apache-2.0. The repository root contains the canonical
+OhMyKVM is licensed under Apache-2.0. The repository root contains the canonical
 Apache License 2.0 text and the project notice. Dependencies retain their own
 licenses, copyright statements and notices.
 

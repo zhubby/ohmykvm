@@ -1,5 +1,5 @@
 [Unit]
-Description=ohmykvm USB HID gadget setup
+Description=OhMyKVM USB HID gadget setup
 Before=ohmykvm.service
 Requires=sys-kernel-config.mount
 After=sys-kernel-config.mount

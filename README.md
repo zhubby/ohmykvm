@@ -1,4 +1,4 @@
-# ohmykvm
+# OhMyKVM
 
 基于 Radxa ZERO 3E、RA023 PoE HAT 和海备思 UHC07 的单机远程 KVM。参考 PiKVM 的视频与键鼠分层，
 用 Rust 实现后端，用 React 和 TypeScript 实现浏览器控制台。ZERO 3W 仅保留为无线备选。

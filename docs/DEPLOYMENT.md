@@ -151,8 +151,8 @@ After=ohmykvm-capture-agent.service
 
 ```sh
 OHMYKVM_HID_SERIAL=ohmykvm-board-001
-OHMYKVM_HID_MANUFACTURER=ohmykvm
-OHMYKVM_HID_PRODUCT="ohmykvm keyboard and mouse"
+OHMYKVM_HID_MANUFACTURER=OhMyKVM
+OHMYKVM_HID_PRODUCT="OhMyKVM keyboard and mouse"
 ```
 
 在 `ohmykvm.env` 设置 `OHMYKVM_HID_SOCKET=/run/ohmykvm-hid/control.sock`。

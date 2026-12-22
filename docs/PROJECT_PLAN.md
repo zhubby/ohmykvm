@@ -1,8 +1,8 @@
-# ohmykvm 项目设计计划
+# OhMyKVM 项目设计计划
 
 ## 1. 项目目标
 
-ohmykvm 是一个单机远程 KVM。主方案采用 Radxa ZERO 3E 和专用 RA023 PoE HAT，
+OhMyKVM 是一个单机远程 KVM。主方案采用 Radxa ZERO 3E 和专用 RA023 PoE HAT，
 一根网线提供千兆以太网连接和电力。海备思 UHC07 采集目标机的 HDMI 画面，
 ZERO 3E 通过 USB HID Gadget 发送浏览器的键鼠输入。ZERO 3W 作为无线备选。
 以下为设计目标。本地模拟工作台使用生成的测试画面和内存中的 HID 报告。

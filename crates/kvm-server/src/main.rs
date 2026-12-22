@@ -149,7 +149,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     } else {
         "http"
     };
-    println!("ohmykvm listening on {scheme}://{}", listener.local_addr()?);
+    println!("OhMyKVM listening on {scheme}://{}", listener.local_addr()?);
     diagnostics::log_event(diagnostics::Event::Started);
     let shutdown = async move {
         shutdown_signal().await;
