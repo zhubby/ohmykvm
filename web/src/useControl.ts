@@ -161,10 +161,11 @@ export function useControl(onSessionEnd: () => void) {
         const current = await response.json()
         if (!stopped) setStatus(current)
       } catch {
-        if (!stopped) {
-          setStatus(null)
-          relinquish()
-        }
+        // A transient status request failure must not discard the last valid
+        // device mode or tear down a healthy MJPEG stream. The WebSocket has
+        // its own reconnect and lease safety path. Keep polling until the
+        // status endpoint recovers, and only end the session on an explicit
+        // 401 response above.
       }
       if (!stopped) timer = window.setTimeout(refresh, 800)
     }
