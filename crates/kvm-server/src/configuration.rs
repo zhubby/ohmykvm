@@ -6,42 +6,11 @@ use std::{error::Error, fmt};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
-const VIDEO_SIZES: &[(u16, u16)] = &[
-    (1920, 1080),
-    (1600, 1200),
-    (1360, 768),
-    (1280, 1024),
-    (1280, 960),
-    (1280, 720),
-    (1024, 768),
-    (800, 600),
-    (720, 576),
-    (720, 480),
-    (640, 480),
-];
-
 pub fn supported_video_mode(mode: &VideoMode) -> bool {
-    let Some((mjpg, yuyv)) = VIDEO_SIZES
-        .iter()
-        .find(|(width, height)| (*width, *height) == (mode.width, mode.height))
-        .map(|size| match size {
-            (1920, 1080) | (1600, 1200) => (&[10, 20, 25, 30, 50][..], &[5, 10][..]),
-            (1360, 768) | (1280, 1024) | (1280, 960) | (1280, 720) | (1024, 768) => {
-                (&[10, 20, 30, 50, 60][..], &[10, 20][..])
-            }
-            (800, 600) => (&[10, 20, 30, 50, 60][..], &[10, 20, 30][..]),
-            (720, 576) => (&[10, 20, 25, 30, 50, 60][..], &[10, 20, 25, 50][..]),
-            (720, 480) | (640, 480) => (&[10, 20, 30, 50, 60][..], &[10, 20, 30, 60][..]),
-            _ => unreachable!(),
-        })
-    else {
-        return false;
-    };
-    match mode.pixel_format.as_str() {
-        "MJPG" => mjpg.contains(&mode.fps),
-        "YUYV" => yuyv.contains(&mode.fps),
-        _ => false,
-    }
+    matches!(mode.pixel_format.as_str(), "MJPG" | "YUYV")
+        && (16..=4096).contains(&mode.width)
+        && (16..=4096).contains(&mode.height)
+        && (1..=240).contains(&mode.fps)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
