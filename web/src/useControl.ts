@@ -25,12 +25,20 @@ function leaseRequest(method: 'POST' | 'DELETE', body: Record<string, string>) {
   })
 }
 
-export function useControl(onSessionEnd: () => void) {
+function inForeground() {
+  return !document.hidden && document.hasFocus()
+}
+
+export function useControl(onSessionEnd: () => void, enabled: boolean) {
   const [status, setStatus] = useState<Status | null>(null)
   const [mode, setMode] = useState<string>()
   const [statusFailed, setStatusFailed] = useState(false)
   const [online, setOnline] = useState(false)
-  const [pending, setPending] = useState(false)
+  const [foreground, setForeground] = useState(inForeground)
+  const [paused, setPaused] = useState(false)
+  const [denied, setDenied] = useState(false)
+  const inFlight = useRef(false)
+  const retryAt = useRef(0)
   const [isControl, setIsControl] = useState(false)
   const [rtt, setRtt] = useState<number | null>(null)
   const [notice, setNotice] = useState('正在连接控制通道')
@@ -50,7 +58,6 @@ export function useControl(onSessionEnd: () => void) {
   const clear = useCallback(() => {
     attempt.current++
     lease.current = null
-    setPending(false)
     setIsControl(false)
     setRtt(null)
   }, [])
@@ -60,50 +67,81 @@ export function useControl(onSessionEnd: () => void) {
     send('release_all')
     clear()
     if (!current) return
-    setNotice('已停止输入，正在归还控制权')
-    const ticket = attempt.current
+    setNotice('键鼠已释放')
     void leaseRequest('DELETE', { lease_id: current.id }).then(response => {
-      if (attempt.current !== ticket) return
+      if (connection.current?.socket !== current.socket) return
       if (response.status === 401) return onSessionEnd()
       if (!response.ok && response.status !== 404) throw new Error()
-      setNotice('控制权已归还')
     }).catch(() => {
-      if (attempt.current === ticket) {
-        current.socket.close()
-        setNotice('归还未确认，已断开控制通道')
-      }
+      // An unconfirmed release must not keep the old connection alive.
+      if (!lease.current) current.socket.close()
     })
   }, [clear, send, onSessionEnd])
 
-  const claim = async () => {
-    const target = connection.current
-    if (!status || !target || pending || lease.current) return
-    const ticket = ++attempt.current
-    setPending(true)
-    try {
-      const response = await leaseRequest('POST', { connection_id: target.id })
-      if (!response.ok) {
-        if (ticket !== attempt.current) return
-        if (response.status === 401) return onSessionEnd()
-        setNotice(response.status === 409 ? '另一位用户正在控制' : '申请失败，请稍后重试')
-        return
-      }
-      const { lease_id } = await response.json()
-      // The window may lose focus or the socket may close while HTTP is in flight.
-      if (ticket !== attempt.current || connection.current !== target || document.hidden) {
-        await leaseRequest('DELETE', { lease_id })
-        return
-      }
-      lease.current = { id: lease_id, seq: 0, socket: target.socket }
-      setIsControl(true)
-      setNotice('已取得控制权，点击画面开始输入')
-      send('ping')
-    } catch {
-      if (ticket === attempt.current) setNotice('无法确认控制权，请稍后重试')
-    } finally {
-      if (ticket === attempt.current) setPending(false)
+  const pause = useCallback(() => {
+    setPaused(true)
+    relinquish()
+  }, [relinquish])
+  const resume = useCallback(() => {
+    if (inForeground()) {
+      setForeground(true)
+      setPaused(false)
     }
-  }
+  }, [])
+
+  const ready = enabled && foreground && !paused && !denied && online && !!status &&
+    (!status.video.state || status.video.state === 'available')
+  useEffect(() => {
+    if (!ready) {
+      relinquish()
+      return
+    }
+    // Each fresh status sample can retry a failed grant. Do not retry on
+    // every render, compete with a known owner, or queue overlapping POSTs.
+    const target = connection.current
+    if (!target || lease.current || inFlight.current || status.lease.active ||
+        !inForeground() || performance.now() < retryAt.current) return
+    const ticket = ++attempt.current
+    inFlight.current = true
+    const claim = async () => {
+      try {
+        const response = await leaseRequest('POST', { connection_id: target.id })
+        if (!response.ok) {
+          if (ticket !== attempt.current) return
+          if (response.status === 401) return onSessionEnd()
+          if (response.status === 403) {
+            setDenied(true)
+            return
+          }
+          if (response.status === 409) {
+            setNotice('其他会话正在控制，等待空闲')
+            return
+          }
+          retryAt.current = performance.now() + 3000
+          setNotice(response.status === 503 ? 'USB 键鼠未就绪，正在重试' : '键鼠连接失败，正在重试')
+          return
+        }
+        const { lease_id } = await response.json()
+        // A grant can arrive after blur, a video outage or a socket change.
+        if (ticket !== attempt.current || connection.current !== target || !inForeground()) {
+          await leaseRequest('DELETE', { lease_id })
+          return
+        }
+        lease.current = { id: lease_id, seq: 0, socket: target.socket }
+        setIsControl(true)
+        setNotice('键鼠已连接')
+        send('ping')
+      } catch {
+        if (ticket === attempt.current) {
+          retryAt.current = performance.now() + 3000
+          setNotice('无法确认键鼠连接，正在重试')
+        }
+      } finally {
+        inFlight.current = false
+      }
+    }
+    void claim()
+  }, [ready, status, onSessionEnd, relinquish, send])
 
   useEffect(() => {
     let stopped = false
@@ -126,7 +164,14 @@ export function useControl(onSessionEnd: () => void) {
         if (msg.type === 'pong') setRtt(Math.max(0, Date.now() - msg.sent_at))
         if (msg.type === 'lease_expired' || ['lease_invalid', 'no_lease', 'hid_unavailable'].includes(msg.error)) {
           clear()
-          setNotice('控制权已失效，键鼠已释放')
+          if (msg.error === 'hid_unavailable') {
+            retryAt.current = performance.now() + 3000
+            setNotice('USB 键鼠未就绪，正在重试')
+          } else {
+            // Respect the server's idle and absolute lease limits.
+            setPaused(true)
+            setNotice('键鼠已释放')
+          }
         } else if (msg.type === 'input_error') {
           setNotice(msg.error === 'key_rollover' ? '普通键最多同时按下 6 个' : '输入被拒绝 · ' + msg.error)
         }
@@ -184,16 +229,24 @@ export function useControl(onSessionEnd: () => void) {
   }, [onSessionEnd, relinquish])
 
   useEffect(() => {
-    const visibility = () => { if (document.hidden) relinquish() }
-    window.addEventListener('blur', relinquish)
-    window.addEventListener('pagehide', relinquish)
+    const background = () => {
+      setForeground(false)
+      relinquish()
+    }
+    const visibility = () => { if (inForeground()) resume(); else background() }
+    window.addEventListener('blur', background)
+    window.addEventListener('pagehide', background)
+    window.addEventListener('focus', resume)
+    window.addEventListener('pageshow', visibility)
     document.addEventListener('visibilitychange', visibility)
     return () => {
-      window.removeEventListener('blur', relinquish)
-      window.removeEventListener('pagehide', relinquish)
+      window.removeEventListener('blur', background)
+      window.removeEventListener('pagehide', background)
+      window.removeEventListener('focus', resume)
+      window.removeEventListener('pageshow', visibility)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [relinquish])
+  }, [relinquish, resume])
 
   useEffect(() => {
     if (!isControl) return
@@ -201,5 +254,5 @@ export function useControl(onSessionEnd: () => void) {
     return () => window.clearInterval(timer)
   }, [isControl, send])
 
-  return { status, mode, statusFailed, online, pending, isControl, notice, rtt, send, claim, relinquish }
+  return { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume, relinquish }
 }

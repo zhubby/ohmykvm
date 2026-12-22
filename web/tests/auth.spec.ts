@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('首次初始化、密码登录、刷新恢复与退出后只读', async ({ page }) => {
+test('首次初始化、刷新恢复和密码重新登录后均自动接管', async ({ page }) => {
   const password = 'browser-test-password-012345'
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
@@ -17,9 +17,11 @@ test('首次初始化、密码登录、刷新恢复与退出后只读', async ({
   const me = await page.request.get('/api/v1/me')
   expect(await me.json()).toMatchObject({ role: 'admin' })
   const sessionId = (await me.json()).session_id
-  await expect(page.getByRole('button', { name: '取得控制权' })).toBeEnabled()
+  const owner = page.getByText('由你控制', { exact: true })
+  await expect(owner).toBeVisible()
   await page.reload({ waitUntil: 'domcontentloaded' })
   await expect(image).toHaveJSProperty('naturalWidth', 1280)
+  await expect(owner).toBeVisible()
   expect((await (await page.request.get('/api/v1/me')).json()).session_id).toBe(sessionId)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
@@ -35,9 +37,9 @@ test('首次初始化、密码登录、刷新恢复与退出后只读', async ({
   await page.getByLabel('密码', { exact: true }).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(image).toHaveJSProperty('naturalWidth', 1280)
-  await expect(page.getByRole('button', { name: '取得控制权' })).toBeEnabled()
+  await expect(owner).toBeVisible()
   expect(await (await page.request.get('/api/v1/status')).json()).toMatchObject({
-    lease: { active: false }, hid: { keys_down: 0, buttons_down: 0 },
+    lease: { active: true }, hid: { keys_down: 0, buttons_down: 0 },
   })
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(password)
 })

@@ -1,16 +1,9 @@
-# Deliberately explicit. This file is consumed by the root-only setup helper.
-# It never accepts arbitrary GPIO or host paths.
-[gadget]
-name = ohmykvm
-vendor_id = 0x1d6b
-product_id = 0x0104
-manufacturer = ohmykvm
-product = ohmykvm keyboard and mouse
-serial = replace-before-install
-udc = auto
-
-[keyboard]
-report_length = 8
-
-[mouse]
-report_length = 4
+# Optional systemd EnvironmentFile for ohmykvm-hid.service.
+# Install as /etc/ohmykvm/hid.conf owned by root with mode 0600.
+# Use a distinct serial for each board. Review development VID/PID before use.
+OHMYKVM_HID_GADGET=ohmykvm
+OHMYKVM_HID_VID=0x1d6b
+OHMYKVM_HID_PID=0x0104
+OHMYKVM_HID_MANUFACTURER=ohmykvm
+OHMYKVM_HID_PRODUCT="ohmykvm keyboard and mouse"
+OHMYKVM_HID_SERIAL=replace-before-install

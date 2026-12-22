@@ -7,7 +7,8 @@ type Props = {
   available: boolean
   isControl: boolean
   send: (type: string, payload?: Record<string, unknown>) => void
-  relinquish: () => void
+  pause: () => void
+  resume: () => void
   live: boolean
   onFrame: (sequence: number | null) => void
   onSessionEnd: () => void
@@ -36,7 +37,7 @@ function relative(value: number) {
   return Math.max(-127, Math.min(127, Math.round(value)))
 }
 
-export default function VideoFrame({ ref, available, isControl, send, relinquish, live, onFrame, onSessionEnd, onError }: Props) {
+export default function VideoFrame({ ref, available, isControl, send, pause, resume, live, onFrame, onSessionEnd, onError }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [dark, setDark] = useState(false)
@@ -68,7 +69,7 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
       // acquisition and exit events queued with pointerLockElement already null.
       if (document.pointerLockElement === null) {
         document.removeEventListener('pointerlockchange', lockChanged)
-        relinquish()
+        pause()
       }
     }
     const mouseUp = (event: MouseEvent) => {
@@ -90,7 +91,7 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
       window.removeEventListener('mouseup', mouseUp, true)
       element.removeEventListener('wheel', wheel)
     }
-  }, [active, clearInput, send, relinquish])
+  }, [active, clearInput, send, pause])
 
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!active || document.activeElement !== frame.current) return
@@ -115,7 +116,12 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
       onKeyUp={key}
       onBlur={clearInput}
       onMouseDown={event => {
-        if (!active || event.button > 2) return
+        if (event.button > 2) return
+        if (!active) {
+          // A click after Esc resumes control without replaying that click.
+          if (live) resume()
+          return
+        }
         event.preventDefault()
         event.currentTarget.focus({ preventScroll: true })
         if (buttons.current.has(event.button)) return

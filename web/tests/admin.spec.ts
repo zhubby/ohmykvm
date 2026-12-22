@@ -8,14 +8,18 @@ const configuration = () => ({
 })
 
 async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
-  const control = { grants: 0, releases: 0, messages: [] as string[] }
+  const control = { grants: 0, releases: 0, polls: 0, messages: [] as string[] }
   await page.context().addCookies([{ name: 'ohmykvm_csrf', value: 'admin-test-csrf', domain: '127.0.0.1', path: '/' }])
   await page.route('**/api/v1/auth/status', route => route.fulfill({ json: { dev_mode: false, initialized: true } }))
   await page.route('**/api/v1/me', route => route.fulfill({ status: meStatus, json: { role } }))
-  await page.route('**/api/v1/status', route => route.fulfill({ json: {
-    video: { seq: 1, width: 1280, height: 720, fps: 10, viewers: 1 },
-    hid: { keys_down: 0, buttons_down: 0, reports: 0 }, lease: { active: false, ttl_ms: 2500 },
-  } }))
+  await page.route('**/api/v1/status', route => {
+    control.polls++
+    return route.fulfill({ json: {
+      mode: 'simulator', video: { seq: 1, width: 1280, height: 720, fps: 10, viewers: 1 },
+      hid: { keys_down: 0, buttons_down: 0, reports: 0 },
+      lease: { active: control.grants > control.releases, ttl_ms: 2500 },
+    } })
+  })
   await page.addInitScript(() => {
     const original = window.fetch
     window.fetch = async (input, init) => {
@@ -23,9 +27,17 @@ async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
       const jpeg = atob(document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
       return new Response(new ReadableStream({
         start(controller) {
-          const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\nX-Frame-Seq: 1\r\n\r\n${jpeg}\r\n`
-          controller.enqueue(Uint8Array.from(part, c => c.charCodeAt(0)))
-          init?.signal?.addEventListener('abort', () => controller.close())
+          let seq = 0
+          const frame = () => {
+            const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\nX-Frame-Seq: ${++seq}\r\n\r\n${jpeg}\r\n`
+            controller.enqueue(Uint8Array.from(part, c => c.charCodeAt(0)))
+          }
+          frame()
+          const timer = setInterval(frame, 500)
+          init?.signal?.addEventListener('abort', () => {
+            clearInterval(timer)
+            controller.close()
+          })
         },
       }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' } })
     }
@@ -37,9 +49,12 @@ async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
   await page.route('**/api/v1/control/lease', route => {
     expect(route.request().headers()['x-csrf-token']).toBe('admin-test-csrf')
     if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ connection_id: 'mock-connection' })
       control.grants++
       return route.fulfill({ json: { lease_id: 'mock-lease' } })
     }
+    expect(route.request().method()).toBe('DELETE')
+    expect(route.request().postDataJSON()).toEqual({ lease_id: 'mock-lease' })
     control.releases++
     return route.fulfill({ status: 204 })
   })
@@ -59,34 +74,47 @@ async function openSettings(page: Page) {
   await expect(page.getByLabel('会话有效期（秒）')).toHaveValue('28800')
 }
 
-test('管理员管理入口会归还控制权，窄屏设置保留固定视频模式', async ({ page }) => {
+test('管理员进入设置时暂停控制，返回后自动恢复，窄屏设置保留固定视频模式', async ({ page }) => {
   const control = await mockConsole(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: '取得控制权' }).click()
-  await expect(page.getByRole('button', { name: '归还控制权' })).toBeVisible()
+  const owner = page.getByText('由你控制', { exact: true })
+  await expect(owner).toBeVisible()
   await page.getByRole('button', { name: '设置与用户', exact: true }).click()
   await expect.poll(() => control.releases).toBe(1)
+  const polls = control.polls
+  await expect.poll(() => control.polls).toBeGreaterThan(polls)
   expect(control.grants).toBe(1)
   expect(control.messages.some(message => JSON.parse(message).type === 'release_all')).toBe(true)
   await expect(page.getByText('固定视频模式 MJPG · 1280 × 720 · 10 FPS')).toBeVisible()
   await expect(page.getByRole('img', { name: '目标机视频' })).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.getByRole('button', { name: '返回控制台' }).click()
-  await expect(page.getByRole('button', { name: '取得控制权' })).toBeEnabled()
+  await expect(owner).toBeVisible()
+  expect(control.grants).toBe(2)
 })
 
 for (const role of ['operator', 'viewer', 'unknown']) {
-  test(`${role} 角色没有管理入口`, async ({ page }) => {
-    await mockConsole(page, role)
+  test(`${role} 角色没有管理入口，${role === 'operator' ? '自动接管' : '不申请控制权'}`, async ({ page }) => {
+    const control = await mockConsole(page, role)
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: '控制台', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '设置与用户', exact: true })).toHaveCount(0)
+    await expect(page.getByAltText('目标机视频')).toBeVisible()
+    const lock = page.getByRole('button', { name: '锁定指针' })
+    if (role === 'operator') {
+      await expect(lock).toBeEnabled()
+      expect(control.grants).toBe(1)
+    } else {
+      await expect.poll(() => control.polls).toBeGreaterThan(1)
+      await expect(lock).not.toBeVisible()
+      expect(control.grants).toBe(0)
+    }
   })
 }
 
-test('角色读取被拒绝时不显示管理入口', async ({ page }) => {
-  await mockConsole(page)
+test('角色读取被拒绝时不显示管理入口也不申请控制权', async ({ page }) => {
+  const control = await mockConsole(page)
   let calls = 0
   await page.route('**/api/v1/me', route => route.fulfill({
     status: calls++ === 0 ? 200 : 403, json: { role: 'admin' },
@@ -95,6 +123,107 @@ test('角色读取被拒绝时不显示管理入口', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '控制台', exact: true })).toBeVisible()
   await expect.poll(() => calls).toBeGreaterThan(1)
   await expect(page.getByRole('button', { name: '设置与用户', exact: true })).toHaveCount(0)
+  await expect.poll(() => control.polls).toBeGreaterThan(1)
+  expect(control.grants).toBe(0)
+})
+
+test('后台不申请控制，切到后台后才收到的授权立即归还', async ({ page }) => {
+  const control = await mockConsole(page, 'operator')
+  await page.addInitScript(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+  })
+  const setHidden = (hidden: boolean) => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  let resume!: () => void
+  const delayed = new Promise<void>(resolve => { resume = resolve })
+  let requests = 0
+  await page.route('**/api/v1/control/lease', async route => {
+    if (route.request().method() === 'POST' && ++requests === 1) await delayed
+    await route.fallback()
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
+  await expect.poll(() => control.polls).toBeGreaterThan(1)
+  expect(requests).toBe(0)
+  await setHidden(false)
+  await expect.poll(() => requests).toBe(1)
+  await setHidden(true)
+  resume()
+  await expect.poll(() => control.releases).toBe(1)
+  await expect(page.getByText('由你控制', { exact: true })).not.toBeVisible()
+  expect(control.messages).toEqual([])
+  await setHidden(false)
+  await expect(page.getByText('由你控制', { exact: true })).toBeVisible()
+  expect(requests).toBe(2)
+})
+
+test('自动接管收到 401 时退出会话，停止重复申请', async ({ page }) => {
+  await mockConsole(page, 'operator')
+  let requests = 0
+  await page.route('**/api/v1/control/lease', route => {
+    requests++
+    return route.fulfill({ status: 401, json: { error: 'session_required' } })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('heading', { name: '本机登录' })).toBeVisible()
+  await expect(page.getByAltText('目标机视频')).toHaveCount(0)
+  expect(requests).toBe(1)
+})
+
+test('服务端拒绝控制时继续显示视频，后续轮询不再申请', async ({ page }) => {
+  const control = await mockConsole(page, 'operator')
+  let requests = 0
+  await page.route('**/api/v1/control/lease', route => {
+    requests++
+    return route.fulfill({ status: 403, json: { error: 'permission_denied' } })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('此账号无键鼠权限')).toBeVisible()
+  const polls = control.polls
+  await expect.poll(() => control.polls).toBeGreaterThan(polls)
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
+  expect(requests).toBe(1)
+})
+
+test('USB 键鼠不可用时保留视频并延迟重试，恢复后自动接管', async ({ page }) => {
+  const control = await mockConsole(page, 'operator')
+  let requests = 0
+  await page.route('**/api/v1/control/lease', route => {
+    if (route.request().method() === 'POST' && ++requests === 1) {
+      return route.fulfill({ status: 503, json: { error: 'hid_unavailable' } })
+    }
+    return route.fallback()
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText(/USB 键鼠未就绪/)).toBeVisible()
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
+  const polls = control.polls
+  await expect.poll(() => control.polls).toBeGreaterThan(polls)
+  expect(requests).toBe(1)
+  await expect(page.getByText('由你控制', { exact: true })).toBeVisible({ timeout: 8000 })
+  expect(requests).toBe(2)
+  expect(control.grants).toBe(1)
+})
+
+test('退出指针锁暂停自动控制，点击画面恢复时不转发该次点击', async ({ page }) => {
+  const control = await mockConsole(page, 'operator')
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const owner = page.getByText('由你控制', { exact: true })
+  await expect(owner).toBeVisible()
+  await page.getByRole('button', { name: '锁定指针' }).click()
+  await expect(page.getByRole('button', { name: '退出指针锁' })).toBeVisible()
+  await page.evaluate(() => document.exitPointerLock())
+  await expect.poll(() => control.releases).toBe(1)
+  const polls = control.polls
+  await expect.poll(() => control.polls).toBeGreaterThan(polls)
+  await expect(owner).not.toBeVisible()
+  expect(control.grants).toBe(1)
+  await page.locator('.video-frame').click()
+  await expect(owner).toBeVisible()
+  expect(control.grants).toBe(2)
+  expect(control.messages.some(message => JSON.parse(message).type === 'mouse_button')).toBe(false)
 })
 
 test('配置范围验证、冲突载入与重试保存显示重启要求', async ({ page }) => {

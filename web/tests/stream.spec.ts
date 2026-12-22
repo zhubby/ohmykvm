@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('状态请求异常不打断视频，释放输入，恢复后只读，401 结束会话', async ({ page }) => {
+test('状态请求异常不打断视频，释放输入，恢复后自动接管，401 结束会话', async ({ page }) => {
   let statusCode = 503
   let failures = 0
   let streams = 0
@@ -17,24 +17,24 @@ test('状态请求异常不打断视频，释放输入，恢复后只读，401 �
   })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   const image = page.getByAltText('目标机视频')
-  const claim = page.getByRole('button', { name: '取得控制权' })
+  const owner = page.getByText('由你控制', { exact: true })
+  const state = async () => (await page.request.get('/api/v1/status')).json()
   await expect.poll(() => failures).toBeGreaterThan(0)
   await expect(image).toBeVisible()
   await expect(page.locator('.workspace')).not.toContainText(/SIMULATOR|采集代理离线/)
-  await expect(claim).toBeDisabled()
+  await expect(owner).not.toBeVisible()
+  await expect.poll(state).toMatchObject({ lease: { active: false } })
 
   statusCode = 200
-  await claim.click()
-  await expect(page.getByRole('button', { name: '归还控制权' })).toBeVisible()
+  await expect(owner).toBeVisible()
   await page.locator('.video-frame').click()
   await page.keyboard.down('a')
-  const state = async () => (await page.request.get('/api/v1/status')).json()
   await expect.poll(state).toMatchObject({ hid: { keys_down: 1 } })
 
   failures = 0
   statusCode = 503
   await expect.poll(state).toMatchObject({ lease: { active: false }, hid: { keys_down: 0 } })
-  await expect(claim).toBeDisabled()
+  await expect(owner).not.toBeVisible()
   const sequence = () => page.locator('.stream-sequence').innerText().then(text => Number(text.slice(1)))
   const before = await sequence()
   // Keep status stale past the old four-second watchdog.
@@ -43,11 +43,13 @@ test('状态请求异常不打断视频，释放输入，恢复后只读，401 �
   await expect(image).toBeVisible()
   expect(await sequence()).toBeGreaterThan(before)
   expect(streams).toBe(1)
+  await expect.poll(state).toMatchObject({ lease: { active: false } })
   statusCode = 200
-  await expect(claim).toBeEnabled()
+  await expect(owner).toBeVisible()
   statusCode = 401
   await expect(page.getByText('会话已结束')).toBeVisible()
   await expect(image).toHaveCount(0)
+  await expect.poll(state).toMatchObject({ lease: { active: false } })
 })
 
 test('慢首帧后冻结与 EOF 均自动重连，画面和帧号随收到的 JPEG 更新', async ({ page }) => {
@@ -197,18 +199,23 @@ test('视频连接数已满时提示原因并自动重试', async ({ page }) => 
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   const warning = page.getByText(/视频连接数已满/)
   await expect(warning).toBeVisible()
-  await expect(page.getByRole('button', { name: '取得控制权' })).toBeDisabled()
+  const owner = page.getByText('由你控制', { exact: true })
+  await expect(owner).not.toBeVisible()
+  expect(await (await page.request.get('/api/v1/status')).json()).toMatchObject({ lease: { active: false } })
   full = false
   await expect(page.getByAltText('目标机视频')).toBeVisible()
   await expect(warning).toBeHidden()
+  await expect(owner).toBeVisible()
 })
 
-test('首帧解码卡住时提示超时，重连后才能申请控制', async ({ page }) => {
+test('两种解码都卡住时提示首帧超时，重连后仅靠位图解码持续播放并允许控制', async ({ page }) => {
   await page.addInitScript(() => {
-    const decode = HTMLImageElement.prototype.decode
-    HTMLImageElement.prototype.decode = function () {
-      HTMLImageElement.prototype.decode = decode
-      return new Promise<void>(() => {})
+    // Edge can leave Image.decode() pending indefinitely for valid JPEGs.
+    HTMLImageElement.prototype.decode = () => new Promise<void>(() => {})
+    const createBitmap = window.createImageBitmap
+    window.createImageBitmap = () => {
+      window.createImageBitmap = createBitmap
+      return new Promise<ImageBitmap>(() => {})
     }
   })
   let streams = 0
@@ -219,12 +226,17 @@ test('首帧解码卡住时提示超时，重连后才能申请控制', async ({
     await route.continue()
   })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  const claim = page.getByRole('button', { name: '取得控制权' })
+  const owner = page.getByText('由你控制', { exact: true })
   await expect(page.getByText(/首帧超时/)).toBeVisible({ timeout: 15000 })
-  await expect(claim).toBeDisabled()
+  await expect(owner).not.toBeVisible()
+  expect(await (await page.request.get('/api/v1/status')).json()).toMatchObject({ lease: { active: false } })
   await expect(page.getByAltText('目标机视频')).toBeHidden()
   resume()
   await expect(page.getByAltText('目标机视频')).toBeVisible()
-  await expect(claim).toBeEnabled()
+  await expect(owner).toBeVisible()
+  const sequence = () => page.locator('.stream-sequence').innerText().then(text => Number(text.slice(1)))
+  const first = await sequence()
+  await expect.poll(sequence).toBeGreaterThan(first + 2)
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
   expect(streams).toBe(2)
 })

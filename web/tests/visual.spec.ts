@@ -51,13 +51,15 @@ for (const viewport of viewports) {
     const title = page.getByRole('heading', { name: '控制台', exact: true })
     const videoTitle = page.getByRole('heading', { name: '模拟画面', exact: true })
     const image = page.getByAltText('目标机视频')
-    const claim = page.getByRole('button', { name: '取得控制权', exact: true })
+    const owner = page.getByText('由你控制', { exact: true })
+    const lock = page.getByRole('button', { name: '锁定指针', exact: true })
     const fullscreen = page.getByRole('button', { name: '全屏', exact: true })
     const logout = page.getByRole('button', { name: '退出会话', exact: true })
 
     await expect(title).toBeVisible()
     await expect(image).toHaveJSProperty('naturalWidth', 1280)
-    await expect(claim).toBeEnabled()
+    await expect(owner).toBeVisible()
+    await expect(lock).toBeEnabled()
     await expect.poll(async () => {
       const response = await page.request.get('/api/v1/status')
       const status = await response.json()
@@ -70,9 +72,10 @@ for (const viewport of viewports) {
 
     expect(await contrast(title), 'Main heading contrast').toBeGreaterThanOrEqual(7)
     expect(await contrast(videoTitle), 'Video heading contrast').toBeGreaterThanOrEqual(7)
-    expect(await contrast(claim), 'Primary button text contrast').toBeGreaterThanOrEqual(4.5)
+    expect(await contrast(owner), 'Control state contrast').toBeGreaterThanOrEqual(4.5)
+    expect(await contrast(lock), 'Pointer lock button text contrast').toBeGreaterThanOrEqual(4.5)
 
-    for (const target of [image, claim, fullscreen, logout]) {
+    for (const target of [image, owner, lock, fullscreen, logout]) {
       const bounds = await target.boundingBox()
       expect(bounds).not.toBeNull()
       expect(bounds!.x).toBeGreaterThanOrEqual(0)
@@ -81,12 +84,8 @@ for (const viewport of viewports) {
 
     await page.screenshot({ path: testInfo.outputPath(`console-${viewport.name}.png`), fullPage: true, animations: 'disabled' })
 
-    await claim.click()
-    const release = page.getByRole('button', { name: '归还控制权', exact: true })
-    await expect(release).toBeEnabled()
-    expect(await contrast(release), 'Destructive button text contrast').toBeGreaterThanOrEqual(4.5)
-    await release.click()
-    await expect(claim).toBeEnabled()
+    await page.locator('.video-frame').click()
+    await expect(page.locator('.video-frame')).toBeFocused()
   })
 }
 

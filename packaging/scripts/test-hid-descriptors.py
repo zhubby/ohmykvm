@@ -249,6 +249,36 @@ class HelperDryRunTests(unittest.TestCase):
                         self.assertEqual(result.stdout, "")
                         self.assertFalse(root.exists())
 
+    def test_unbind_writes_a_newline_only_when_bound(self):
+        with tempfile.TemporaryDirectory(prefix="ohmykvm-hid-test-") as temporary:
+            udc = Path(temporary) / "UDC"
+            for initial, expected in ((b"fcc00000.usb\n", b"\n"), (b"", b"")):
+                udc.write_bytes(initial)
+                subprocess.run(
+                    ["bash", "-c", 'source "$1" --dry-run teardown >/dev/null; '
+                     'GADGET_DIR=$2; DRY_RUN=0; unbind_udc', "test", str(HELPER), temporary],
+                    check=True,
+                )
+                self.assertEqual(udc.read_bytes(), expected)
+
+    def test_node_check_rejects_wrong_device_and_symlinks(self):
+        with tempfile.TemporaryDirectory(prefix="ohmykvm-hid-test-") as temporary:
+            root = Path(temporary)
+            (root / "link").symlink_to("/dev/null")
+            for identifier, node, allowed in (
+                ("240:0", "/dev/null", True),
+                ("240:1", "/dev/null", False),
+                ("240:0", root / "link", False),
+                ("240:0", root / "dev", False),
+            ):
+                (root / "dev").write_text(identifier + "\n")
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$1" --dry-run setup >/dev/null; '
+                     'stat() { echo 240:0; }; verify_node "$2" "$3"', "test", str(HELPER), root, node],
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

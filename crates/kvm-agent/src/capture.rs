@@ -14,6 +14,7 @@ pub const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
 // The capture worker polls every 5 ms. A 16 KiB read capped throughput at
 // 3.125 MiB/s, below the ~3.7 MiB/s seen at 720p10 on the Radxa USB capture.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
+const V4L2_HEADER_BYTES: usize = 8;
 const MAX_DEVICE_NAME_BYTES: u64 = 4096;
 
 pub struct CapturedFrame {
@@ -55,6 +56,7 @@ pub struct JpegReader<R> {
     mode: VideoMode,
     buffer: Vec<u8>,
     buffered_remainder: bool,
+    v4l2_headers: bool,
     max_bytes: usize,
     timeout: Duration,
     origin: Instant,
@@ -89,6 +91,7 @@ impl<R: Read> JpegReader<R> {
             mode,
             buffer: Vec::new(),
             buffered_remainder: false,
+            v4l2_headers: false,
             max_bytes,
             timeout,
             origin: now,
@@ -99,6 +102,13 @@ impl<R: Read> JpegReader<R> {
             reason: Some("waiting_for_frame".into()),
             online: true,
         })
+    }
+
+    /// v4l2-ctl --stream-to-hdr adds a boundary independent of JPEG contents.
+    #[cfg(any(unix, test))]
+    pub(crate) fn with_v4l2_headers(mut self) -> Self {
+        self.v4l2_headers = true;
+        self
     }
 
     /// Replace the transport and discard all buffered old bytes. Metrics remain
@@ -131,15 +141,62 @@ impl<R: Read> JpegReader<R> {
         }
     }
 
+    fn take_v4l2_jpeg(&mut self) -> Result<Option<Vec<u8>>, AgentError> {
+        let mut consumed = 0;
+        while self.buffer.len() - consumed >= V4L2_HEADER_BYTES {
+            // Single-plane MJPG. v4l2-ctl writes the Vhdr fourcc and bytesused
+            // as network-order u32s. Never hunt for markers inside a bad frame.
+            let start = consumed + V4L2_HEADER_BYTES;
+            let header = &self.buffer[consumed..start];
+            if &header[..4] != b"rdhV" {
+                return Err(self.fail("invalid_v4l2_header", false));
+            }
+            let size = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
+            if size == 0 {
+                return Err(self.fail("invalid_v4l2_length", false));
+            }
+            if size > self.max_bytes {
+                return Err(self.fail("frame_too_large", false));
+            }
+            let end = start + size;
+            let Some(payload) = self.buffer.get(start..end) else {
+                break;
+            };
+            match jpeg_length(payload, &self.mode) {
+                Ok(Some(length)) if length == size => {
+                    let jpeg = payload.to_vec();
+                    self.buffer.drain(..end);
+                    return Ok(Some(jpeg));
+                }
+                Ok(_) | Err("invalid_jpeg") => {
+                    // The packet is complete, so even a missing SOI or EOI
+                    // costs only this frame. Keep the last good frame deadline.
+                    self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
+                    consumed = end;
+                }
+                Err(reason) => return Err(self.fail(reason, false)),
+            }
+        }
+        self.buffer.drain(..consumed);
+        Ok(None)
+    }
+
     fn take_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
-        let length = match jpeg_length(&self.buffer, &self.mode) {
-            Ok(Some(length)) => length,
-            Ok(None) => return Ok(None),
-            Err(reason) => return Err(self.fail(reason, false)),
+        let jpeg = if self.v4l2_headers {
+            let Some(jpeg) = self.take_v4l2_jpeg()? else {
+                return Ok(None);
+            };
+            jpeg
+        } else {
+            let length = match jpeg_length(&self.buffer, &self.mode) {
+                Ok(Some(length)) => length,
+                Ok(None) => return Ok(None),
+                Err(reason) => return Err(self.fail(reason, false)),
+            };
+            let remainder = self.buffer.split_off(length);
+            std::mem::replace(&mut self.buffer, remainder)
         };
-        let remainder = self.buffer.split_off(length);
-        self.buffered_remainder = !remainder.is_empty();
-        let jpeg = std::mem::replace(&mut self.buffer, remainder);
+        self.buffered_remainder = !self.buffer.is_empty();
         self.pending_since = now;
         self.metrics.frames = self.metrics.frames.saturating_add(1);
         self.metrics.last_frame_at_ms = Some(
@@ -194,7 +251,13 @@ impl<R: Read> CaptureBackend for JpegReader<R> {
             }
         }
         let mut bytes = [0u8; READ_CHUNK_BYTES];
-        let capacity = bytes.len().min(self.max_bytes - self.buffer.len());
+        let limit = self.max_bytes
+            + if self.v4l2_headers {
+                V4L2_HEADER_BYTES
+            } else {
+                0
+            };
+        let capacity = bytes.len().min(limit - self.buffer.len());
         if capacity == 0 {
             return Err(self.fail("frame_too_large", false));
         }
@@ -213,7 +276,7 @@ impl<R: Read> CaptureBackend for JpegReader<R> {
             Ok(count) => {
                 self.buffer.extend_from_slice(&bytes[..count]);
                 let frame = self.take_frame(now)?;
-                if frame.is_none() && self.buffer.len() == self.max_bytes {
+                if frame.is_none() && self.buffer.len() == limit {
                     return Err(self.fail("frame_too_large", false));
                 }
                 Ok(frame)
@@ -464,6 +527,9 @@ mod tests {
     fn reader<R: Read>(r: R, now: Instant) -> JpegReader<R> {
         JpegReader::new(r, mode(), &[mode()], 1024, Duration::from_secs(1), now).unwrap()
     }
+    fn v4l2_packet(jpeg: &[u8]) -> Vec<u8> {
+        [b"rdhV".as_slice(), &(jpeg.len() as u32).to_be_bytes(), jpeg].concat()
+    }
     struct Partial(Cursor<Vec<u8>>);
     impl Read for Partial {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
@@ -490,6 +556,98 @@ mod tests {
         assert_eq!(capture.capability().state, DeviceState::Available);
         assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
     }
+    #[test]
+    fn v4l2_header_and_payload_allow_single_byte_reads_at_the_size_limit() {
+        let now = Instant::now();
+        let mut frame = jpeg();
+        frame.truncate(frame.len() - 2);
+        frame.resize(1022, 1);
+        frame.extend_from_slice(&[0xff, 0xd9]);
+        let packet = v4l2_packet(&frame);
+        let size = packet.len();
+        let mut capture = reader(Partial(Cursor::new(packet)), now).with_v4l2_headers();
+        for _ in 1..size {
+            assert!(capture.poll_frame(now).unwrap().is_none());
+        }
+        assert_eq!(capture.poll_frame(now).unwrap().unwrap().jpeg, frame);
+        assert_eq!(capture.metrics().dropped_frames, 0);
+    }
+
+    #[test]
+    fn v4l2_only_recovers_at_packet_boundaries_and_preserves_buffered_frames() {
+        let now = Instant::now();
+        let frame = jpeg();
+        let packet = v4l2_packet(&frame);
+        let data = [
+            packet.clone(),
+            v4l2_packet(&frame[2..]),
+            v4l2_packet(&frame[..frame.len() - 2]),
+            v4l2_packet(&[b"bad".as_slice(), &packet].concat()),
+            v4l2_packet(&[frame.as_slice(), &frame].concat()),
+            packet,
+        ]
+        .concat();
+        let mut capture = reader(Cursor::new(data), now).with_v4l2_headers();
+        assert_eq!(capture.poll_frame(now).unwrap().unwrap().sequence, 1);
+        let second = capture.poll_frame(now).unwrap().unwrap();
+        assert_eq!(second.sequence, 2);
+        assert_eq!(second.jpeg, frame);
+        assert_eq!(capture.metrics().dropped_frames, 4);
+        assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
+    }
+
+    #[test]
+    fn bad_v4l2_packets_do_not_extend_the_last_good_frame_deadline() {
+        let now = Instant::now();
+        let stream =
+            Cursor::new([v4l2_packet(&jpeg()), v4l2_packet(b"bad")].concat()).chain(Waiting);
+        let mut capture = reader(stream, now).with_v4l2_headers();
+        let first = now + Duration::from_millis(100);
+        assert!(capture.poll_frame(first).unwrap().is_some());
+        assert!(
+            capture
+                .poll_frame(first + Duration::from_millis(999))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(capture.metrics().dropped_frames, 1);
+        assert_eq!(capture.metrics().last_frame_at_ms, Some(100));
+        assert_eq!(
+            capture.poll_frame(first + Duration::from_secs(1)).err(),
+            Some(AgentError::Fault("frame_timeout".into()))
+        );
+    }
+
+    #[test]
+    fn malformed_v4l2_headers_and_wrong_dimensions_disable_capture() {
+        let now = Instant::now();
+        let mut wrong_size = jpeg();
+        wrong_size[16] = 3;
+        for (data, reason) in [
+            (jpeg(), "invalid_v4l2_header"),
+            (v4l2_packet(&[]), "invalid_v4l2_length"),
+            (b"rdhV\xff\xff\xff\xff".to_vec(), "frame_too_large"),
+            (v4l2_packet(&wrong_size), "frame_mode_mismatch"),
+        ] {
+            let mut capture = reader(Cursor::new(data), now).with_v4l2_headers();
+            assert_eq!(
+                capture.poll_frame(now).err(),
+                Some(AgentError::Fault(reason.into()))
+            );
+            assert_eq!(capture.capability().state, DeviceState::Degraded);
+            assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
+        }
+        let packet = v4l2_packet(&jpeg());
+        for len in [3, 7, 8, packet.len() - 1] {
+            let mut capture = reader(&packet[..len], now).with_v4l2_headers();
+            assert!(capture.poll_frame(now).unwrap().is_none());
+            assert_eq!(
+                capture.poll_frame(now).err(),
+                Some(AgentError::Fault("truncated_jpeg".into()))
+            );
+        }
+    }
+
     #[test]
     fn timeout_and_reconnect_discard_old_frame_and_keep_cumulative_metrics() {
         let now = Instant::now();

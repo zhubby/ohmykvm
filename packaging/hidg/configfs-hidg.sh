@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Configure the versioned keyboard and relative mouse HID functions.
-# This is a stage-8 hardware template with software descriptor checks only.
 set -euo pipefail
 
 GADGET_NAME=${OHMYKVM_HID_GADGET-ohmykvm}
@@ -52,12 +51,26 @@ write_descriptor() {
     fi
 }
 
+verify_node() {
+    local function_dir=$1 node=$2 expected
+    expected=$(<"$function_dir/dev")
+    if [[ ! -c $node || -L $node || ! $expected =~ ^[0-9]+:[0-9]+$ ||
+          $(stat -c '%Hr:%Lr' "$node") != "$expected" ]]; then
+        printf 'HID device mismatch: %s does not belong to %s\n' "$node" "$function_dir" >&2
+        return 1
+    fi
+}
+
 setup() {
     if [[ $EUID -ne 0 && $DRY_RUN -eq 0 ]]; then
         printf '%s\n' 'setup requires root (use --dry-run to inspect operations)' >&2
         exit 1
     fi
-    run mkdir -p "$GADGET_DIR"
+    # Only clean up a gadget created by this invocation.
+    run mkdir "$GADGET_DIR"
+    if ((!DRY_RUN)); then
+        trap teardown EXIT
+    fi
     run mkdir -p "$GADGET_DIR/strings/0x409" "$GADGET_DIR/configs/c.1/strings/0x409"
     write_value "$HID_VID" "$GADGET_DIR/idVendor"
     write_value "$HID_PID" "$GADGET_DIR/idProduct"
@@ -95,10 +108,23 @@ setup() {
         udc=$(find /sys/class/udc -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | head -n 1)
         if [[ -z $udc ]]; then
             printf '%s\n' 'no USB device controller found under /sys/class/udc' >&2
-            teardown
             exit 1
         fi
         write_value "$udc" "$GADGET_DIR/UDC"
+        # Let udev finish its own permissions before granting the service access.
+        udevadm settle --timeout=5
+        verify_node "$GADGET_DIR/functions/hid.keyboard" /dev/hidg0
+        verify_node "$GADGET_DIR/functions/hid.mouse" /dev/hidg1
+    fi
+    run chgrp ohmykvm /dev/hidg0 /dev/hidg1
+    run chmod 0660 /dev/hidg0 /dev/hidg1
+    trap - EXIT
+}
+
+unbind_udc() {
+    # ConfigFS ignores a zero-byte write. An empty line unbinds an active UDC.
+    if ((DRY_RUN)) || [[ -e $GADGET_DIR/UDC && -n $(<"$GADGET_DIR/UDC") ]]; then
+        write_value $'\n' "$GADGET_DIR/UDC"
     fi
 }
 
@@ -110,9 +136,7 @@ teardown() {
     if ((!DRY_RUN)) && [[ ! -d $GADGET_DIR ]]; then
         return
     fi
-    if ((DRY_RUN)) || [[ -e $GADGET_DIR/UDC ]]; then
-        write_value '' "$GADGET_DIR/UDC"
-    fi
+    unbind_udc
     run rm -f "$GADGET_DIR/configs/c.1/hid.keyboard" "$GADGET_DIR/configs/c.1/hid.mouse"
     local directory
     # ConfigFS owns attribute files and the default groups. Removing each

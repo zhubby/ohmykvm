@@ -6,7 +6,7 @@
 //! device under `/dev`. Offline tests use temporary executable fixtures.
 //! Streaming flags are documented in the upstream v4l-utils source at
 //! https://github.com/gjasny/v4l-utils/blob/master/utils/v4l2-ctl/v4l2-ctl-streaming.cpp
-//! `--stream-to=-` also enables silent mode automatically.
+//! `--stream-to-hdr=-` preserves each buffer boundary even if a JPEG is bad.
 use crate::capture::{CaptureBackend, CapturedFrame, JpegReader, MAX_JPEG_BYTES, select_mode};
 use crate::{AgentError, CaptureMetrics};
 use kvm_protocol::{Capability, DeviceState, VideoCapability, VideoMode};
@@ -151,7 +151,7 @@ impl V4l2Capture {
         // prints a status line to stdout even in silent mode, corrupting the
         // first JPEG. Repeating only --set-fmt-video can reset the frame rate.
         let mut child = command(&self.options, &self.node)
-            .args(["--stream-mmap=3", "--stream-poll", "--stream-to=-"])
+            .args(["--stream-mmap=3", "--stream-poll", "--stream-to-hdr=-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -183,13 +183,18 @@ impl V4l2Capture {
             }
         };
         self.process = Some(child);
-        self.reader = Some(reader);
+        self.reader = Some(reader.with_v4l2_headers());
         self.state = DeviceState::Unknown;
         self.reason = Some("waiting_for_frame".into());
         Ok(())
     }
 
     fn mark_failure(&mut self, reason: &str, offline: bool) {
+        self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
+        self.disable(reason, offline);
+    }
+
+    fn disable(&mut self, reason: &str, offline: bool) {
         self.stop();
         self.state = if offline {
             DeviceState::Offline
@@ -197,7 +202,6 @@ impl V4l2Capture {
             DeviceState::Degraded
         };
         self.reason = Some(reason.into());
-        self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(1);
     }
 
     fn stop(&mut self) {
@@ -236,7 +240,13 @@ impl CaptureBackend for V4l2Capture {
         let Some(reader) = self.reader.as_mut() else {
             return Err(AgentError::Offline);
         };
-        match reader.poll_frame(now) {
+        // A single poll can discard multiple malformed packets before
+        // delivering the next image. The reader also counts terminal faults.
+        let before = reader.metrics().dropped_frames;
+        let result = reader.poll_frame(now);
+        let dropped = reader.metrics().dropped_frames - before;
+        self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(dropped);
+        match result {
             Ok(Some(mut frame)) => {
                 self.metrics.frames = self.metrics.frames.saturating_add(1);
                 self.metrics.last_frame_at_ms = Some(
@@ -269,7 +279,7 @@ impl CaptureBackend for V4l2Capture {
                     AgentError::Fault(reason) => reason.as_str(),
                     _ => "capture_offline",
                 };
-                self.mark_failure(reason, offline);
+                self.disable(reason, offline);
                 Err(error)
             }
         }
@@ -618,11 +628,20 @@ mod tests {
                 .iter()
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect();
-            let encoded: String = jpeg.iter().map(|byte| format!("\\{byte:03o}")).collect();
-            let frame = format!("printf '{encoded}'");
+            let encoded: String = (jpeg.len() as u32)
+                .to_be_bytes()
+                .iter()
+                .chain(&jpeg)
+                .map(|byte| format!("\\{byte:03o}"))
+                .collect();
+            let frame = format!("printf 'rdhV{encoded}'");
+            let damaged = format!("{frame}\nprintf 'rdhV\\000\\000\\000\\003bad'\n{frame}");
             let stream = match behavior {
                 "frame" => frame.as_str(),
-                "truncated" => "printf '\\377\\330\\377\\300\\000\\013\\010'",
+                "damaged" => damaged.as_str(),
+                "truncated" => {
+                    "printf 'rdhV\\000\\000\\000\\160\\377\\330\\377\\300\\000\\013\\010'"
+                }
                 "failed" => "exit 7",
                 "silent" => "exec /bin/sleep 30",
                 "commands_timeout" => "exec /bin/sleep 30",
@@ -647,7 +666,7 @@ mod tests {
                 _ => "",
             };
             let text = format!(
-                "#!/bin/sh\nset -eu\nroot=\"{legal_root}\"\nprintf '%s\\n' \"$*\" >> \"$root/args\"\n{early}\ncase \"$*\" in\n*--list-formats-ext*) cat <<'MODES'\n{modes}MODES\n;;\n*--get-fmt-video*) cat <<'MODE'\n{negotiated}MODE\n;;\n*--stream-to=-*) printf '%s' \"$$\" > \"$root/pid\"\n{stream}\n;;\n*) exit 8;;\nesac\n"
+                "#!/bin/sh\nset -eu\nroot=\"{legal_root}\"\nprintf '%s\\n' \"$*\" >> \"$root/args\"\n{early}\ncase \"$*\" in\n*--list-formats-ext*) cat <<'MODES'\n{modes}MODES\n;;\n*--get-fmt-video*) cat <<'MODE'\n{negotiated}MODE\n;;\n*--stream-to-hdr=-*) printf '%s' \"$$\" > \"$root/pid\"\n{stream}\n;;\n*) exit 8;;\nesac\n"
             );
             // env_clear intentionally removes PATH, so fixtures also use explicit
             // utilities instead of inheriting command-search behavior.
@@ -737,9 +756,24 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("--list-formats-ext"));
         assert!(lines[1].contains("--set-fmt-video=width=2,height=2,pixelformat=MJPG --set-parm=10 --get-fmt-video --get-parm"));
-        assert!(lines[2].contains("--stream-mmap=3 --stream-poll --stream-to=-"));
+        assert!(lines[2].contains("--stream-mmap=3 --stream-poll --stream-to-hdr=-"));
         assert!(!lines[2].contains("--set-parm"));
         assert!(!lines[2].contains("--set-fmt-video"));
+    }
+    #[test]
+    fn damaged_jpeg_does_not_restart_capture_or_reset_metrics() {
+        let _guard = PROCESS_TEST.lock().unwrap();
+        let mut fixture = Fixture::new();
+        fixture.script("damaged");
+        let mut capture = fixture.open(Instant::now()).unwrap();
+        let pid = capture.process.as_ref().unwrap().id();
+        assert_eq!(next_frame(&mut capture).unwrap().sequence, 1);
+        assert_eq!(next_frame(&mut capture).unwrap().sequence, 2);
+        assert_eq!(capture.process.as_ref().unwrap().id(), pid);
+        assert_eq!(capture.capability().state, DeviceState::Available);
+        assert_eq!(capture.metrics().dropped_frames, 1);
+        assert_eq!(next_frame(&mut capture).err(), Some(AgentError::Offline));
+        assert_eq!(capture.metrics().dropped_frames, 2);
     }
     #[test]
     fn unsupported_and_mismatched_modes_never_start_streaming() {
@@ -751,7 +785,7 @@ mod tests {
             assert!(
                 !fs::read_to_string(fixture.root.join("args"))
                     .unwrap()
-                    .contains("--stream-to=-")
+                    .contains("--stream-to-hdr=-")
             );
         }
     }

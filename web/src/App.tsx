@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Activity, ArrowRight, Cable, Cast, ChevronRight, Crosshair, Eye, Keyboard, LockKeyhole,
-  LogOut, Maximize, Minimize, Monitor, Mouse, MousePointer2, Radio, ShieldCheck, Terminal, UnlockKeyhole,
+  Activity, ArrowRight, Cable, Cast, ChevronRight, Crosshair, Keyboard,
+  LogOut, Maximize, Minimize, Monitor, Mouse, MousePointer2, Radio, ShieldCheck, Terminal,
 } from 'lucide-react'
 import VideoFrame from './VideoFrame'
 import AdminSettings from './AdminSettings'
@@ -125,7 +125,7 @@ export default function App() {
         : <Card className="session-card">
             <span className="eyebrow">SESSION / ACCESS</span>
             <h2 role="status">{messages[session]}</h2>
-            <p className="session-description">建立会话后即可查看画面和申请键鼠控制权。</p>
+            <p className="session-description">登录后将根据账号权限自动连接键鼠。</p>
             {session === 'closed' && authInfo?.dev_mode &&
               <Button size="lg" onClick={() => setSession('opening')}>进入模拟器 <ArrowRight /></Button>}
             {session === 'failed' &&
@@ -202,7 +202,7 @@ function AuthForm({ initialized, onSuccess, onInitialized }: {
       <CardHeader className="p-0 pb-2">
         <span className="eyebrow">SECURE ACCESS / {initialized ? 'SIGN IN' : 'SETUP'}</span>
         <CardTitle className="text-2xl">{initialized ? '本机登录' : '初始化管理员'}</CardTitle>
-        <CardDescription>{initialized ? '输入管理员账号和密码以进入控制台。' : '首次启动需要创建管理员账号，没有默认密码。'}</CardDescription>
+        <CardDescription>{initialized ? '输入账号和密码以进入控制台。' : '首次启动需要创建管理员账号，没有默认密码。'}</CardDescription>
       </CardHeader>
       <Label>账号<Input name="username" autoComplete="username" required maxLength={64}
         pattern={'[A-Za-z0-9_.\\-]+'} title="使用英文字母、数字、下划线、点或短横线"
@@ -224,31 +224,46 @@ function AuthForm({ initialized, onSuccess, onInitialized }: {
 }
 
 function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: () => void }) {
-  const { status, mode, statusFailed, online, pending, isControl, notice, rtt, send, claim, relinquish } = useControl(onSessionEnd)
   const [sequence, setSequence] = useState<number | null>(null)
   const [videoError, setVideoError] = useState('')
   const [locked, setLocked] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [displayError, setDisplayError] = useState('')
-  const [administrator, setAdministrator] = useState(false)
+  const [role, setRole] = useState<string>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const canControl = role === 'admin' || role === 'operator'
+  const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume, relinquish } =
+    useControl(onSessionEnd, canControl && sequence !== null && !settingsOpen)
   const screen = useRef<HTMLElement>(null)
   const frame = useRef<HTMLDivElement>(null)
-  const occupied = !isControl && status?.lease.active
   const video = status?.video
   const hardware = mode === 'hardware'
   const simulator = mode === 'simulator'
   const statusMessage = statusFailed ? '设备状态重连中' : '正在获取设备状态'
   const videoAvailable = !video?.state || video.state === 'available'
   const live = videoAvailable && sequence !== null && !settingsOpen
+  const controlState = isControl ? '由你控制'
+    : !role ? '正在检查权限'
+    : !canControl || denied ? '此账号无键鼠权限'
+    : !foreground || paused || statusFailed ? '输入已暂停'
+    : !live ? '等待画面'
+    : status?.lease.active ? '其他会话占用' : '正在连接键鼠'
+  const controlHint = !role ? '正在读取账号信息'
+    : !canControl || denied ? '管理员和操作员可使用键鼠。'
+    : !foreground ? '切回窗口后自动连接键鼠。'
+    : paused ? '点击画面恢复键鼠连接。'
+    : !live ? '收到画面后自动连接键鼠。'
+    : !isControl && status?.lease.active ? '对方离开后将自动接管。'
+    : locked ? '按 Esc 退出指针锁并暂停输入。'
+    : '点击画面即可操作，也可以锁定指针。'
 
   useEffect(() => {
     const controller = new AbortController()
     void fetch('/api/v1/me', { signal: controller.signal }).then(async response => {
       if (controller.signal.aborted) return
       if (response.status === 401) { onSessionEnd(); return }
-      if (response.ok) setAdministrator((await response.json()).role === 'admin')
-    }).catch(() => { if (!controller.signal.aborted) setAdministrator(false) })
+      setRole(response.ok ? (await response.json()).role || 'unknown' : 'unknown')
+    }).catch(() => { if (!controller.signal.aborted) setRole('unknown') })
     return () => controller.abort()
   }, [onSessionEnd])
 
@@ -262,10 +277,6 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
       document.removeEventListener('fullscreenchange', full)
     }
   }, [])
-
-  useEffect(() => {
-    if (!live && (isControl || pending)) relinquish()
-  }, [live, isControl, pending, relinquish])
 
   const toggleLock = async () => {
     setDisplayError('')
@@ -301,7 +312,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           <span className="status-light" />{online ? '控制通道在线' : '正在连接'}
         </div>
         <div className="topbar-actions">
-          {administrator && <Button variant="ghost" onClick={() => {
+          {role === 'admin' && <Button variant="ghost" onClick={() => {
             relinquish()
             if (document.pointerLockElement) document.exitPointerLock()
             setSettingsOpen(true)
@@ -317,7 +328,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           <h1>控制台<span className="title-dot" aria-hidden="true">.</span></h1>
           <p className="workspace-description">{!status ? statusMessage : hardware ? '通过本机设备代理查看画面与控制目标。' : '本机模拟环境，随时准备接入你的设备。'}</p>
         </div>
-        <div className="target-status"><Cable size={17} /><div><span className="eyebrow">TARGET DEVICE</span><strong>{!status ? statusMessage : hardware ? '硬件兼容性待验收' : '未连接实机'}</strong></div></div>
+        <div className="target-status"><Cable size={17} /><div><span className="eyebrow">TARGET DEVICE</span><strong>{!status ? statusMessage : hardware ? live ? '视频采集中' : '等待视频信号' : '未连接实机'}</strong></div></div>
       </div>
 
       <div className="console-grid">
@@ -325,8 +336,8 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           <div className="screen-toolbar">
             <div className="screen-title"><span className="panel-number">01</span><Monitor size={17} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
             <div className="screen-actions">
-              <span className={`view-state ${isControl ? 'is-active' : ''}`}>{isControl ? <MousePointer2 size={13} /> : <Eye size={13} />}{isControl ? '可输入' : '只读'}</span>
-              {isControl && <Button variant="outline" size="sm" onClick={toggleLock} title="按 Esc 退出并归还控制权">
+              {isControl && <span className="view-state is-active"><MousePointer2 size={13} />可输入</span>}
+              {isControl && <Button variant="outline" size="sm" onClick={toggleLock} title="按 Esc 退出并暂停输入">
                 <Crosshair size={14} />{locked ? '退出指针锁' : '锁定指针'}
               </Button>}
               <Button variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
@@ -336,7 +347,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           </div>
           <div className="video-stage">
             <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
-              send={send} relinquish={relinquish} onFrame={setSequence} onSessionEnd={onSessionEnd} onError={setVideoError} />
+              send={send} pause={pause} resume={resume} onFrame={setSequence} onSessionEnd={onSessionEnd} onError={setVideoError} />
             {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
               {videoAvailable ? videoError || '正在连接视频流…'
                 : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
@@ -357,22 +368,15 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
               <div className="panel-heading"><span className="eyebrow">02 / INPUT CONTROL</span><MousePointer2 size={16} /></div>
               <CardTitle>键鼠控制</CardTitle>
               <div className={`control-state ${isControl ? 'is-active' : ''}`}>
-                <span className="status-light" />{isControl ? '由你控制' : occupied ? '其他会话占用' : '当前为只读模式'}
+                <span className="status-light" />{controlState}
               </div>
-              <CardDescription>{isControl
-                ? locked ? '按 Esc 退出指针锁并归还控制权。' : '点击画面发送键鼠输入。切换窗口时自动归还控制权。'
-                : occupied ? '仍可观看画面。对方归还控制权后即可接管。' : '申请独占控制权，开始远程键鼠操作。'}</CardDescription>
+              <CardDescription>{controlHint}</CardDescription>
             </CardHeader>
             <CardContent>
-              {isControl
-                ? <Button className="claim-button w-full" variant="destructive" size="lg" onClick={relinquish}><UnlockKeyhole size={17} />归还控制权<ArrowRight size={16} /></Button>
-                : <Button className="claim-button w-full" size="lg" disabled={!online || !live || !status || occupied || pending} onClick={claim}>
-                    <LockKeyhole size={17} />{pending ? '正在申请' : '取得控制权'}<ArrowRight size={16} />
-                  </Button>}
               <p className="control-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
               <div className="control-shortcut">{locked
-                ? <><span>退出指针锁并归还控制权</span><kbd>ESC</kbd></>
-                : <><span>窗口失焦时自动归还控制权</span><ShieldCheck size={13} /></>}</div>
+                ? <><span>退出指针锁</span><kbd>ESC</kbd></>
+                : <><span>窗口失焦时自动释放键鼠</span><ShieldCheck size={13} /></>}</div>
             </CardContent>
           </Card>
           <Card className="telemetry-card">
@@ -398,7 +402,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         </aside>
       </div>
       <footer className="workspace-footer">
-        <span><Terminal size={14} />{hardware ? '画面和输入通过本机设备代理传输，真实设备兼容性需单独验收。' : simulator ? 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。' : '等待设备信息'}</span>
+        <span><Terminal size={14} />{hardware ? '视频采集与 USB 键鼠通过本机设备代理传输。' : simulator ? 'SIMULATOR · 视频由本机生成，键鼠报告仅写入内存。' : '等待设备信息'}</span>
         <span className="footer-version">OHMYKVM / v0.1.0</span>
       </footer>
     </main>}

@@ -50,20 +50,46 @@ async function* frames(body: ReadableStream<Uint8Array>) {
 
 class SessionEnded extends Error {}
 
-// Aborting a fetch does not cancel a pending Image.decode(). Detach the
-// listener after every frame so a long-running stream never accumulates them.
-async function decodeFrame(image: HTMLImageElement, signal: AbortSignal) {
+// Some Chromium builds can leave decode() pending when compositor ticks
+// stop. Decode the same JPEG independently, then stay on that path for this
+// connection. The regular frame deadline still applies to both decoders.
+async function decodeFrame(image: HTMLImageElement, signal: AbortSignal, useBitmap: boolean) {
   let cancel!: () => void
   const cancelled = new Promise<never>((_, reject) => {
     cancel = () => reject(signal.reason)
     signal.addEventListener('abort', cancel, { once: true })
   })
+  let timer: number | undefined
   try {
-    await Promise.race([image.decode(), cancelled])
+    if (typeof createImageBitmap !== 'function') {
+      await Promise.race([image.decode(), cancelled])
+      return false
+    }
+    if (!useBitmap) {
+      const slow = new Promise<boolean>(resolve => {
+        timer = window.setTimeout(() => resolve(true), 350)
+      })
+      useBitmap = await Promise.race([image.decode().then(() => false), slow, cancelled])
+    }
+    if (useBitmap) {
+      // Decode the very image that will be sampled. A load event alone is
+      // insufficient evidence that the browser can read its pixels.
+      if (!image.complete) {
+        const loaded = new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve()
+          image.onerror = reject
+        })
+        await Promise.race([loaded, cancelled])
+      }
+      await Promise.race([createImageBitmap(image).then(bitmap => bitmap.close()), cancelled])
+    }
+    return useBitmap
   } catch {
     image.removeAttribute('src')
     throw new VideoError('浏览器无法解码视频帧')
   } finally {
+    window.clearTimeout(timer)
+    image.onload = image.onerror = null
     signal.removeEventListener('abort', cancel)
   }
 }
@@ -151,6 +177,7 @@ export function playMjpeg(
     const abort = () => controller.abort()
     let deadline = window.setTimeout(abort, 10000)
     let received = 0
+    let useBitmap = false
     try {
       for await (const { sequence, jpeg } of videoFrames(controller.signal)) {
         if (controller.signal.aborted) break
@@ -159,7 +186,7 @@ export function playMjpeg(
         const nextUrl = URL.createObjectURL(jpeg)
         try {
           next.src = nextUrl
-          await decodeFrame(next, controller.signal)
+          useBitmap = await decodeFrame(next, controller.signal, useBitmap)
           if (controller.signal.aborted) break
           image.src = nextUrl
           if (url) URL.revokeObjectURL(url)

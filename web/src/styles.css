@@ -102,8 +102,6 @@ svg { flex: none; }
 .control-state.is-active { color: var(--cyan); }
 .control-state.is-active .status-light { background: var(--cyan); }
 .control-sidebar .ui-card-description { font-size: 12px; line-height: 1.9; color: #b0c3ce; }
-.claim-button { justify-content: flex-start; min-height: 46px; padding: 0 14px; font-size: 13px; border-radius: 4px; }
-.claim-button > svg:last-child { margin-left: auto; }
 .control-notice { min-height: 18px; margin: 11px 0 0; color: #b0c3ce; font-size: 10px; line-height: 1.8; }
 .control-shortcut { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #354852; margin-top: 15px; padding-top: 13px; color: #a0b8c4; font-size: 10px; }
 kbd { display: inline-flex; justify-content: center; align-items: center; min-width: 29px; min-height: 21px; padding: 2px 5px; border: 1px solid #526c7a; border-bottom-width: 2px; border-radius: 3px; color: #cbdbe3; font-family: var(--mono); font-size: 9px; }

@@ -97,6 +97,7 @@ NOTICES_DIR=target/third-party-notices RELEASE=target/release WEB_DIST=web/dist 
 首次部署可只启用采集代理和控制面，HID 保持关闭。
 
 在目标 Linux 发行版安装 `v4l-utils`，核对 `v4l2-ctl` 的绝对路径及该发行版提供的许可证和声明。
+用 `v4l2-ctl --help-streaming` 确认支持 `--stream-to-hdr`。采集代理根据每个缓冲区的长度跳过损坏的 JPEG，持续无有效帧时超时重连。
 该程序作为外部系统依赖使用，当前发布清单只收录随项目打包的 Rust 与生产 npm 依赖，
 不涵盖发行版软件。采集代理直接执行配置的程序，清空子进程环境后仅设置 `LC_ALL=C`，不使用 shell 或 PATH 查找。
 
@@ -143,10 +144,24 @@ After=ohmykvm-capture-agent.service
 
 使用 `Wants` 可在采集服务停止时保留管理界面，视频接口在离线期间返回 503。
 
-启用 HID 前还需单独审查 ConfigFS 的 VID/PID、序列号、UDC 和接线，给实际
-`/dev/hidg0`、`/dev/hidg1` 设置最小读写权限，再配置 `OHMYKVM_HID_SOCKET` 并启用 HID 代理。
-HID 服务模板的设备白名单只包含这两个节点，不能替换为通配主机输入设备的规则。
-硬件代理服务须由管理员明确启动，安装脚本不会自动启用。
+启用 HID 前按[实机验收清单](HARDWARE_BRINGUP.md)复核 VBUS 隔断、接线、UDC 和 VID/PID，
+在 Debian 安装 `kmod` 和 `udev`。Gadget 服务通过 systemd 读取可选的
+`/etc/ohmykvm/hid.conf`，文件应由 root 持有且权限为 `0600`。
+为每块板子设置不同的序列号，示例如下。
+
+```sh
+OHMYKVM_HID_SERIAL=ohmykvm-board-001
+OHMYKVM_HID_MANUFACTURER=ohmykvm
+OHMYKVM_HID_PRODUCT="ohmykvm keyboard and mouse"
+```
+
+在 `ohmykvm.env` 设置 `OHMYKVM_HID_SOCKET=/run/ohmykvm-hid/control.sock`。
+执行 `sudo systemctl enable --now ohmykvm-hid-agent.service` 会同时启动 Gadget 服务。
+它会加载 `libcomposite` 和 `usb_f_hid`，绑定 UDC 并核对 ConfigFS 中两个功能的设备号。
+只有键盘对应 `/dev/hidg0` 且鼠标对应 `/dev/hidg1` 时，才将这两个节点设为组
+`ohmykvm` 可读写、权限 `0660`。若设备号不符，先排查其他 Gadget 的占用。
+代理无需加入 `input` 组，设备白名单仅包含这两个节点。
+确认目标机已经枚举两个接口后重启 `ohmykvm.service` 使 socket 配置生效。
 
 发布内三个常驻服务和 Gadget setup 服务均设置 journal 每 30 秒最多 200 条日志。
 该限制控制消息速率，不限制 journal 总大小。可在目标机依据现有日志策略，为

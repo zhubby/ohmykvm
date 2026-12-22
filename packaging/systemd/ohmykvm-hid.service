@@ -1,16 +1,18 @@
 [Unit]
 Description=ohmykvm USB HID gadget setup
 Before=ohmykvm.service
+Requires=sys-kernel-config.mount
 After=sys-kernel-config.mount
-ConditionPathExists=/sys/kernel/config/usb_gadget
-ConditionDirectoryNotEmpty=/sys/class/udc
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 User=root
+EnvironmentFile=-/etc/ohmykvm/hid.conf
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
+ExecStartPre=/sbin/modprobe libcomposite
+ExecStartPre=/sbin/modprobe usb_f_hid
 ExecStart=/usr/lib/ohmykvm/configfs-hidg setup
 ExecStop=/usr/lib/ohmykvm/configfs-hidg teardown
 

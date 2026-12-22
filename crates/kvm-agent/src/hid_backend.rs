@@ -6,7 +6,11 @@
 //! configure devices, spawn threads, or assume that a USB host has enumerated.
 
 use crate::{AgentError, HidReport, MemoryHid};
-use std::{io, io::Write, time::Instant};
+use std::{
+    io,
+    io::Write,
+    time::{Duration, Instant},
+};
 
 /// A successful write acknowledges both complete reports.
 ///
@@ -108,10 +112,20 @@ impl<K: Write, M: Write> HidBackend for FileHid<K, M> {
 }
 
 fn write_report(writer: &mut impl Write, report: &[u8]) -> Result<(), AgentError> {
+    // Linux hidg has one outstanding IN report per endpoint. Until the host
+    // polls it, a second nonblocking write returns EAGAIN without consuming
+    // any bytes. Bound both endpoints well inside the 100 ms IPC deadline.
+    let deadline = Instant::now() + Duration::from_millis(12);
     let written = loop {
         match writer.write(report) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             result => break result,
+        }
+        if Instant::now() >= deadline {
+            return Err(AgentError::Fault("hid_write_timeout".into()));
         }
     };
     match written {
@@ -285,7 +299,7 @@ impl<B: HidBackend> HidWatchdog<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{cell::RefCell, rc::Rc};
 
     #[derive(Clone, Default)]
     struct Sink(Rc<RefCell<SinkState>>);
@@ -294,12 +308,17 @@ mod tests {
     struct SinkState {
         writes: Vec<Vec<u8>>,
         fail: bool,
+        busy: usize,
         short: bool,
     }
 
     impl Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let mut state = self.0.borrow_mut();
+            if state.busy > 0 {
+                state.busy -= 1;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             if state.fail {
                 return Err(io::Error::other("injected"));
             }
@@ -334,6 +353,42 @@ mod tests {
         assert_eq!(keyboard.0.borrow().writes[1], pressed().keyboard);
         assert_eq!(mouse.0.borrow().writes[1], pressed().mouse);
         assert!(backend.is_ready());
+    }
+
+    #[test]
+    fn busy_endpoint_retries_only_the_unaccepted_report() {
+        let keyboard = Sink::default();
+        let mouse = Sink::default();
+        let mut backend = FileHid::new(keyboard.clone(), mouse.clone()).unwrap();
+        keyboard.0.borrow_mut().busy = 2;
+        backend.release_all().unwrap();
+        mouse.0.borrow_mut().busy = 1;
+        backend.write(pressed()).unwrap();
+        assert_eq!(
+            keyboard.0.borrow().writes,
+            [vec![0; 8], vec![0; 8], pressed().keyboard.to_vec()]
+        );
+        assert_eq!(
+            mouse.0.borrow().writes,
+            [vec![0; 4], vec![0; 4], pressed().mouse.to_vec()]
+        );
+    }
+
+    #[test]
+    fn stalled_endpoint_times_out_without_replaying_input() {
+        let keyboard = Sink::default();
+        let mouse = Sink::default();
+        let mut backend = FileHid::new(keyboard.clone(), mouse.clone()).unwrap();
+        keyboard.0.borrow_mut().busy = usize::MAX;
+        assert_eq!(
+            backend.write(pressed()),
+            Err(AgentError::Fault("hid_write_timeout".into()))
+        );
+        assert!(!backend.is_ready());
+        keyboard.0.borrow_mut().busy = 0;
+        backend.recover().unwrap();
+        assert_eq!(keyboard.0.borrow().writes, [vec![0; 8], vec![0; 8]]);
+        assert_eq!(mouse.0.borrow().writes, [vec![0; 4], vec![0; 4]]);
     }
 
     #[test]
