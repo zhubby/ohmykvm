@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check, ChevronRight, CircleAlert, Pencil, Plus, Save, Settings2, ShieldCheck, Trash2, UserRound, Users } from 'lucide-react'
-import { Badge } from './components/ui/badge'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Save, Settings2, ShieldCheck } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card'
 import { Input } from './components/ui/input'
 import { Label } from './components/ui/label'
 import { Select } from './components/ui/select'
 
-type Role = 'admin' | 'operator' | 'viewer'
-type User = { id: string; username: string; role: Role }
 type Configuration = {
   schema_version: number; revision: number; session_lifetime_seconds: number
   video_write_timeout_seconds: number; audit_retention_events: number
@@ -27,8 +24,6 @@ const fields = [
 ] as const
 type Setting = typeof fields[number][0]
 type Draft = Record<Setting, string>
-const roleNames: Record<Role, string> = { admin: '管理员', operator: '操作员', viewer: '观察者' }
-
 class ApiError extends Error {
   constructor(readonly status: number) { super('请求失败') }
 }
@@ -37,19 +32,8 @@ function csrfToken() {
   return document.cookie.split('; ').find(value => value.startsWith('ohmykvm_csrf='))?.slice('ohmykvm_csrf='.length) ?? ''
 }
 
-function passwordValid(value: string) {
-  const bytes = new TextEncoder().encode(value).length
-  return bytes >= 12 && bytes <= 1024
-}
-
-function Roles({ value, onChange }: { value: Role; onChange: (role: Role) => void }) {
-  return <Select value={value} onChange={event => onChange(event.target.value as Role)}>
-    {Object.entries(roleNames).map(([role, name]) => <option key={role} value={role}>{name}</option>)}
-  </Select>
-}
-
-export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
-  activeFps?: number; onClose: () => void; onSessionEnd: () => void
+export default function AdminSettings({ activeFps, onClose }: {
+  activeFps?: number; onClose: () => void
 }) {
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [videoModes, setVideoModes] = useState<VideoMode[]>([])
@@ -58,21 +42,11 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
   const [activeRevision, setActiveRevision] = useState<number | undefined>()
   const [configNotice, setConfigNotice] = useState('')
   const [configError, setConfigError] = useState('')
-  const [users, setUsers] = useState<User[]>([])
-  const [usersLoaded, setUsersLoaded] = useState(false)
-  const [userNotice, setUserNotice] = useState('')
-  const [userError, setUserError] = useState('')
   const [pending, setPending] = useState(false)
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [role, setRole] = useState<Role>('viewer')
-  const [editing, setEditing] = useState<User | null>(null)
-  const [editPassword, setEditPassword] = useState('')
-  const [deleting, setDeleting] = useState<User | null>(null)
   const requests = useRef(new Set<AbortController>())
   const heading = useRef<HTMLHeadingElement>(null)
 
-  const request = useCallback(async (path: string, options: RequestInit = {}, endSessionOnAuthFailure = true) => {
+  const request = useCallback(async (path: string, options: RequestInit = {}) => {
     const controller = new AbortController()
     requests.current.add(controller)
     try {
@@ -81,13 +55,12 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken(), ...options.headers },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       })
-      if (endSessionOnAuthFailure && (response.status === 401 || response.status === 403)) onSessionEnd()
       if (!response.ok) throw new ApiError(response.status)
       return response
     } finally {
       requests.current.delete(controller)
     }
-  }, [onSessionEnd])
+  }, [])
 
   const acceptConfiguration = useCallback((result: ConfigurationResponse) => {
     setConfiguration(result.configuration)
@@ -102,13 +75,9 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
     void request('configuration').then(response => response.json()).then(result => {
       if (!stopped) acceptConfiguration(result)
     }).catch(() => { if (!stopped) setConfigError('无法读取设置，请关闭后重试') })
-    void request('users').then(response => response.json()).then(result => {
-      if (!stopped) { setUsers(result.users); setUsersLoaded(true) }
-    }).catch(() => { if (!stopped) setUserError('无法读取用户列表，请关闭后重试') })
     // Capability discovery is optional for older servers. A missing endpoint
-    // must not end an otherwise valid admin session while the settings page is
-    // loading.
-    void request('capabilities', {}, false).then(response => response.json()).then((result: CapabilitiesResponse) => {
+    // Capability discovery is optional while the settings page is loading.
+    void request('capabilities').then(response => response.json()).then((result: CapabilitiesResponse) => {
       if (!stopped) setVideoModes(result.video?.value?.modes ?? [])
     }).catch(() => { /* Capability discovery is optional on old servers. */ })
     const current = requests.current
@@ -144,63 +113,17 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
     } finally { setPending(false) }
   }
 
-  const refreshUsers = async () => {
-    const response = await request('users')
-    setUsers((await response.json()).users)
-  }
-
-  const changeUser = async (action: 'create' | 'update' | 'delete', event?: React.FormEvent) => {
-    event?.preventDefault()
-    if (pending) return
-    setUserError('')
-    setUserNotice('')
-    if (action === 'create' && (!/^[A-Za-z0-9_.-]{1,64}$/.test(username) || !passwordValid(password))) {
-      setUserError('账号须为 1–64 位英文字母、数字、下划线、点或短横线，密码须为 12–1024 字节')
-      return
-    }
-    if (action === 'update' && editPassword && !passwordValid(editPassword)) {
-      setUserError('新密码须为 12–1024 字节')
-      return
-    }
-    setPending(true)
-    try {
-      if (action === 'create') {
-        await request('users', { method: 'POST', body: JSON.stringify({ username, password, role }) })
-        setUsername('')
-        setRole('viewer')
-      } else if (action === 'update' && editing) {
-        await request('users/' + encodeURIComponent(editing.id), { method: 'PUT',
-          body: JSON.stringify({ role: editing.role, ...(editPassword ? { password: editPassword } : {}) }) })
-        setEditing(null)
-      } else if (action === 'delete' && deleting) {
-        await request('users/' + encodeURIComponent(deleting.id), { method: 'DELETE' })
-        setDeleting(null)
-      }
-      await refreshUsers()
-      setUserNotice(action === 'create' ? '用户已创建' : action === 'delete'
-        ? '用户已删除，受影响用户的会话已撤销' : '用户已更新，受影响用户的会话已撤销')
-    } catch (failure) {
-      setUserError(failure instanceof ApiError && failure.status === 409
-        ? '无法完成更改。请保留至少一位管理员，并确认账号没有重复'
-        : '用户更改失败，请稍后重试')
-    } finally {
-      setPassword('')
-      setEditPassword('')
-      setPending(false)
-    }
-  }
-
   return <main className="admin-page mx-auto w-[min(1280px,94%)] pb-10">
     <div className="mb-6 mt-7 flex flex-wrap items-end justify-between gap-5 border-b border-[#354852] pb-6 sm:mt-10">
       <div>
         <p className="mb-3 flex items-center gap-2 font-mono text-[10px] font-medium tracking-[0.2em] text-[#57f3e7]"><Settings2 size={13} aria-hidden="true" />SYSTEM ADMINISTRATION</p>
-        <h1 className="text-2xl font-semibold tracking-tight text-[#f5f9fb] sm:text-3xl" ref={heading} tabIndex={-1}>设置与用户管理</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-[#f5f9fb] sm:text-3xl" ref={heading} tabIndex={-1}>设备设置</h1>
         <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-[#a8bdc8]"><ShieldCheck size={15} className="mt-1 text-[#57f3e7]" aria-hidden="true" />管理期间已停止键鼠输入并归还控制权。</p>
       </div>
       <Button variant="outline" onClick={onClose}><ArrowLeft size={15} aria-hidden="true" />返回控制台</Button>
     </div>
 
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+    <div className="grid items-start gap-5">
       <Card aria-labelledby="configuration-heading">
         <CardHeader>
           <p className="flex items-center gap-2 font-mono text-[10px] tracking-[0.16em] text-[#8ea7b4]"><span className="text-[#57f3e7]">01</span><ChevronRight size={11} aria-hidden="true" />CONFIGURATION</p>
@@ -244,55 +167,6 @@ export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
         </CardContent>
       </Card>
 
-      <Card aria-labelledby="users-heading">
-        <CardHeader>
-          <p className="flex items-center gap-2 font-mono text-[10px] tracking-[0.16em] text-[#8ea7b4]"><span className="text-[#57f3e7]">02</span><ChevronRight size={11} aria-hidden="true" />ACCESS CONTROL</p>
-          <div className="flex items-center justify-between gap-3"><CardTitle id="users-heading">用户管理</CardTitle><Users size={18} className="text-[#57f3e7]" aria-hidden="true" /></div>
-          <CardDescription>更改角色、密码或删除账号会撤销该用户的现有会话。至少保留一位管理员。</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {usersLoaded ? <ul className="divide-y divide-[#354852] border-y border-[#354852]">{users.map(user => <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={user.id}>
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <span className="grid size-10 shrink-0 place-items-center rounded-md border border-[#354852] bg-[#080f14] text-[#91b6c6]"><UserRound size={18} aria-hidden="true" /></span>
-              <div className="grid min-w-0 gap-1.5"><strong className="break-all text-sm font-medium text-[#f5f9fb]">{user.username}</strong><Badge className="w-fit border-[#425863] bg-[#1a2a33] text-[#b6cad4]">{roleNames[user.role]}</Badge></div>
-            </div>
-            <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={pending} aria-label={`编辑用户 ${user.username}`}
-              onClick={() => { setEditing(user); setDeleting(null); setEditPassword('') }}><Pencil size={12} aria-hidden="true" />编辑</Button>
-              <Button variant="destructive" size="sm" disabled={pending} aria-label={`删除用户 ${user.username}`}
-                onClick={() => { setDeleting(user); setEditing(null); setEditPassword('') }}><Trash2 size={12} aria-hidden="true" />删除</Button>
-            </div>
-          </li>)}</ul> : !userError && <p className="text-sm text-[#a8bdc8]" role="status">正在读取用户</p>}
-
-          {editing && <form className="mt-5 grid gap-4 rounded-md border border-[#57f3e7]/45 bg-[#080f14] p-4" onSubmit={event => void changeUser('update', event)}>
-            <h3 className="break-all text-sm font-semibold text-[#f5f9fb]">编辑用户 {editing.username}</h3>
-            <Label className="grid gap-2">用户角色<Roles value={editing.role} onChange={value => setEditing({ ...editing, role: value })} /></Label>
-            <Label className="grid gap-2">新密码<Input type="password" autoComplete="new-password" value={editPassword} disabled={pending}
-              onChange={event => setEditPassword(event.target.value)} /></Label>
-            <p className="text-xs leading-5 text-[#a8bdc8]">留空保留现有密码，修改时须为 12–1024 字节。</p>
-            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={pending}><Save size={15} aria-hidden="true" />保存用户</Button>
-              <Button variant="outline" type="button" disabled={pending} onClick={() => { setEditing(null); setEditPassword('') }}>取消编辑</Button></div>
-          </form>}
-
-          {deleting && <div className="mt-5 rounded-md border border-[#ff8a80]/60 bg-[#351c22] p-4" role="group" aria-label="确认删除用户">
-            <p className="break-words text-sm leading-6 text-[#ffb1aa]">确认删除用户 {deleting.username}？该用户的会话将被撤销。</p>
-            <div className="mt-4 flex flex-wrap gap-2"><Button variant="destructive" disabled={pending} onClick={() => void changeUser('delete')}><Trash2 size={15} aria-hidden="true" />确认删除</Button>
-              <Button variant="outline" disabled={pending} onClick={() => setDeleting(null)}>取消删除</Button></div>
-          </div>}
-
-          <form className="mt-6 grid gap-4" onSubmit={event => void changeUser('create', event)}>
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#f5f9fb]"><Plus size={16} className="text-[#57f3e7]" aria-hidden="true" />创建用户</h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Label className="grid gap-2">新用户账号<Input autoComplete="off" required maxLength={64}
-              value={username} disabled={pending} onChange={event => setUsername(event.target.value)} /></Label>
-              <Label className="grid gap-2">初始密码<Input type="password" autoComplete="new-password" required value={password}
-                disabled={pending} onChange={event => setPassword(event.target.value)} /></Label>
-              <Label className="grid gap-2">新用户角色<Roles value={role} onChange={setRole} /></Label></div>
-            <p className="text-xs text-[#a8bdc8]">密码长度为 12–1024 字节。</p>
-            <Button className="w-fit" type="submit" disabled={pending || !usersLoaded}><Plus size={15} aria-hidden="true" />创建用户</Button>
-          </form>
-          {userError && <p className="mt-4 rounded-md border border-[#ff8a80]/40 bg-[#351c22] p-3 text-sm leading-6 text-[#ffb1aa]" role="alert">{userError}</p>}
-          {userNotice && <p className="mt-4 flex items-start gap-2 rounded-md border border-[#57f3e7]/40 bg-[#0e2a2b] p-3 text-sm leading-6 text-[#8df5e6]" role="status"><Check size={16} className="mt-1" aria-hidden="true" />{userNotice}</p>}
-        </CardContent>
-      </Card>
     </div>
   </main>
 }

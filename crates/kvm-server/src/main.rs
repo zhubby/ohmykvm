@@ -1,8 +1,9 @@
 #[cfg(test)]
 use axum::body::Body;
+#[cfg(test)]
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as ApiPath, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -12,8 +13,8 @@ use control::{Control, LEASE_TTL};
 use kvm_agent::FakeDeviceAgent;
 use kvm_protocol::{PROTOCOL_VERSION, VideoMode};
 use kvm_security::{
-    AuditEvent, Passwords, Permission, RateLimiter, Role, SESSION_COOKIE_NAME, SessionSigner,
-    SessionStore, SessionStoreError, validate_csrf,
+    AuditEvent, Permission, RateLimiter, Role, SESSION_COOKIE_NAME, SessionSigner, SessionStore,
+    validate_csrf,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,8 +27,6 @@ use tokio::time::{interval, timeout};
 use tower_http::services::ServeDir;
 use uuid::Uuid;
 
-#[cfg(test)]
-mod auth_tests;
 mod configuration;
 mod control;
 mod diagnostics;
@@ -47,7 +46,6 @@ struct AppState {
     device: Arc<Mutex<FakeDeviceAgent>>,
     hardware_capture: Option<Arc<std::sync::Mutex<hardware::CaptureState>>>,
     discovery: Option<Arc<std::sync::Mutex<Option<kvm_agent::device::DeviceSnapshot>>>>,
-    login_limits: Arc<Mutex<RateLimiter>>,
     video_slots: Arc<Semaphore>,
     socket_slots: Arc<Semaphore>,
     public_origin: Option<String>,
@@ -59,7 +57,6 @@ struct AppState {
 struct AuthState {
     signer: SessionSigner,
     sessions: SessionStore,
-    dev_mode: bool,
     database: storage::Database,
 }
 
@@ -68,11 +65,7 @@ struct Session {
     id: Uuid,
     ended: watch::Receiver<()>,
     role: Role,
-    token: String,
 }
-
-const LOGIN_RATE_CAPACITY: u32 = 5;
-const LOGIN_RATE_REFILL: f64 = 1.0 / 60.0;
 
 // Rate-limit buckets require elapsed time that never moves backwards. Keep a
 // process-level origin so every request shares one monotonic clock.
@@ -103,8 +96,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .parse()?;
     let dev_mode = std::env::var("OHMYKVM_DEV_MODE").as_deref() == Ok("1");
     let tls_settings = tls::TlsSettings::from_env()?;
-    if !address.ip().is_loopback() && (dev_mode || tls_settings.is_none()) {
-        return Err("non-loopback listeners require password authentication and TLS".into());
+    if !address.ip().is_loopback() && tls_settings.is_none() {
+        return Err("non-loopback listeners require TLS".into());
     }
     if dev_mode && tls_settings.is_some() {
         return Err("development sessions only support loopback HTTP".into());
@@ -122,9 +115,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     state.public_origin = tls_settings
         .as_ref()
         .map(|settings| settings.origin.clone());
-    if state.public_origin.is_some() && !state.auth.lock().await.database.is_initialized()? {
-        return Err("initialize the administrator over loopback HTTP before enabling TLS".into());
-    }
     configure_devices(&mut state)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     state.listen_authority = listener.local_addr()?.to_string();
@@ -198,7 +188,7 @@ fn new_state(
 }
 
 fn state_with_database(
-    dev_mode: bool,
+    _dev_mode: bool,
     session_key: &[u8],
     database: storage::Database,
 ) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
@@ -233,19 +223,11 @@ fn state_with_database(
         auth: Arc::new(Mutex::new(AuthState {
             signer,
             sessions,
-            dev_mode,
             database,
         })),
         device: Arc::new(Mutex::new(device)),
         hardware_capture: None,
         discovery: None,
-        login_limits: Arc::new(Mutex::new(
-            RateLimiter::new(
-                std::num::NonZeroU32::new(LOGIN_RATE_CAPACITY).unwrap(),
-                LOGIN_RATE_REFILL,
-            )
-            .expect("login rate limiter configuration is valid"),
-        )),
     })
 }
 
@@ -298,11 +280,6 @@ fn build_router(state: AppState, dist: PathBuf) -> Router {
             "/api/v1/configuration",
             get(get_configuration).put(put_configuration),
         )
-        .route("/api/v1/users", get(list_users).post(create_user))
-        .route(
-            "/api/v1/users/{id}",
-            axum::routing::put(update_user).delete(delete_user),
-        )
         .route("/api/v1/status", get(status))
         .route("/api/v1/capabilities", get(capabilities))
         .route(
@@ -315,10 +292,6 @@ fn build_router(state: AppState, dist: PathBuf) -> Router {
             state.clone(),
             require_session,
         ))
-        .route("/api/v1/auth/logout", post(logout))
-        .route("/api/v1/auth/login", post(login))
-        .route("/api/v1/auth/status", get(auth_status))
-        .route("/api/v1/auth/setup", post(setup))
         .route("/healthz", get(health))
         .fallback_service(ServeDir::new(dist))
         .layer(middleware::from_fn_with_state(state.clone(), local_only))
@@ -423,12 +396,6 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-#[derive(Deserialize)]
-struct Credentials {
-    username: String,
-    password: String,
-}
-
 // SQLite may wait for filesystem locks. Keep every runtime database operation
 // on the blocking pool so lease deadlines remain schedulable.
 async fn with_auth<T: Send + 'static>(
@@ -437,220 +404,6 @@ async fn with_auth<T: Send + 'static>(
 ) -> Result<T, tokio::task::JoinError> {
     let mut guard = auth.lock_owned().await;
     tokio::task::spawn_blocking(move || operation(&mut guard)).await
-}
-
-async fn auth_status(State(state): State<AppState>) -> Response {
-    match with_auth(state.auth.clone(), |auth| {
-        auth.database
-            .is_initialized()
-            .map(|initialized| (auth.dev_mode, initialized))
-    })
-    .await
-    {
-        Ok(Ok((dev_mode, initialized))) => {
-            Json(json!({"dev_mode":dev_mode,"initialized":initialized})).into_response()
-        }
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-fn credentials_valid(credentials: &Credentials) -> bool {
-    storage::validate_username(&credentials.username)
-        && (12..=1024).contains(&credentials.password.len())
-}
-
-async fn setup(State(state): State<AppState>, Json(credentials): Json<Credentials>) -> Response {
-    if state.public_origin.is_some() {
-        return error(StatusCode::FORBIDDEN, "local_initialization_required");
-    }
-    if !state
-        .login_limits
-        .lock()
-        .await
-        .allow("local", monotonic_now())
-    {
-        return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
-    }
-    if !credentials_valid(&credentials) {
-        return error(StatusCode::BAD_REQUEST, "invalid_credentials_format");
-    }
-    match with_auth(state.auth.clone(), |auth| {
-        auth.database
-            .is_initialized()
-            .map(|initialized| (auth.dev_mode, initialized))
-    })
-    .await
-    {
-        Ok(Ok((false, false))) => {}
-        Ok(Ok(_)) => return error(StatusCode::CONFLICT, "already_initialized"),
-        _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-    let password = credentials.password;
-    let Ok(Ok(hash)) =
-        tokio::task::spawn_blocking(move || Passwords::hash(password.as_bytes())).await
-    else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed");
-    };
-    match with_auth(
-        state.auth.clone(),
-        move |auth| -> Result<bool, storage::Error> {
-            if auth.database.is_initialized()? {
-                return Ok(false);
-            }
-            auth.database
-                .initialize_admin(&credentials.username, &hash, now_seconds())?;
-            Ok(true)
-        },
-    )
-    .await
-    {
-        Ok(Ok(true)) => StatusCode::CREATED.into_response(),
-        Ok(Ok(false)) => error(StatusCode::CONFLICT, "already_initialized"),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-async fn login(State(state): State<AppState>, body: Bytes) -> Response {
-    // Forwarded headers are untrusted. The service-wide login bucket cannot
-    // be bypassed by changing a client-supplied address.
-    if !state
-        .login_limits
-        .lock()
-        .await
-        .allow("local", monotonic_now())
-    {
-        return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
-    }
-    let dev_mode = state.auth.lock().await.dev_mode;
-    let (role, actor, verified_user) = if dev_mode {
-        (Role::Operator, "development".to_owned(), None)
-    } else {
-        let credentials: Credentials = match serde_json::from_slice(&body) {
-            Ok(value) => value,
-            Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_credentials_format"),
-        };
-        if !credentials_valid(&credentials) {
-            return error(StatusCode::BAD_REQUEST, "invalid_credentials_format");
-        }
-        let username = credentials.username;
-        let user = match with_auth(
-            state.auth.clone(),
-            move |auth| -> Result<_, storage::Error> {
-                if !auth.database.is_initialized()? {
-                    return Ok((false, None));
-                }
-                Ok((true, auth.database.user(&username)?))
-            },
-        )
-        .await
-        {
-            Ok(Ok((true, user))) => user,
-            Ok(Ok((false, _))) => {
-                return error(StatusCode::SERVICE_UNAVAILABLE, "initialization_required");
-            }
-            _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-        };
-        let password = credentials.password;
-        let hash = user.as_ref().map(|user| user.password_hash.clone());
-        let verified = tokio::task::spawn_blocking(move || match hash {
-            Some(hash) => Passwords::verify(password.as_bytes(), &hash).unwrap_or(false),
-            None => {
-                let _ = Passwords::hash(password.as_bytes());
-                false
-            }
-        })
-        .await
-        .unwrap_or(false);
-        let Some(user) = user.filter(|_| verified) else {
-            if !matches!(
-                with_auth(state.auth.clone(), |auth| {
-                    auth.database.audit(&AuditEvent::new(
-                        now_seconds(),
-                        "anonymous",
-                        "login",
-                        "denied",
-                    ))
-                })
-                .await,
-                Ok(Ok(()))
-            ) {
-                return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
-            }
-            return error(StatusCode::UNAUTHORIZED, "invalid_credentials");
-        };
-        (user.role, user.id.clone(), Some(user))
-    };
-    let issued = with_auth(state.auth.clone(), move |auth| {
-        if let Some(user) = &verified_user
-            && auth
-                .database
-                .user(&user.username)
-                .map_err(|_| "storage_error")?
-                .as_ref()
-                != Some(user)
-        {
-            return Err("credentials_changed");
-        }
-        auth.sessions.purge_expired(now_seconds());
-        if auth.sessions.len() >= 256 {
-            return Err("session_limit");
-        }
-        let signer = auth.signer.clone();
-        let (token, claims) = auth
-            .sessions
-            .issue(&signer, role)
-            .map_err(|_| "session_issue_failed")?;
-        if verified_user.is_some() {
-            auth.sessions.set_user(claims.session_id, &actor);
-        }
-        if auth
-            .database
-            .save_sessions_with_audit(
-                &auth.sessions,
-                &AuditEvent::new(now_seconds(), actor, "login", "allowed"),
-            )
-            .is_err()
-        {
-            auth.sessions.revoke(claims.session_id, now_seconds());
-            return Err("storage_error");
-        }
-        Ok((token, claims))
-    })
-    .await;
-    let (token, claims) = match issued {
-        Ok(Ok(issued)) => issued,
-        Ok(Err("credentials_changed")) => {
-            return error(StatusCode::UNAUTHORIZED, "invalid_credentials");
-        }
-        Ok(Err("session_limit")) => return error(StatusCode::SERVICE_UNAVAILABLE, "session_limit"),
-        _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    };
-    state.control.lock().await.ensure_session_until(
-        claims.session_id,
-        Duration::from_secs(claims.expires_at.saturating_sub(now_seconds())),
-    );
-    let secure = state.public_origin.is_some();
-    let cookie = state
-        .auth
-        .lock()
-        .await
-        .signer
-        .cookie_header_secure(&token, secure);
-    let csrf = format!(
-        "ohmykvm_csrf={}; Path=/; SameSite=Strict{}",
-        claims.csrf_token,
-        if secure { "; Secure" } else { "" }
-    );
-    let mut headers = HeaderMap::new();
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&cookie).expect("valid cookie"),
-    );
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&csrf).expect("valid CSRF cookie"),
-    );
-    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 fn monotonic_now() -> Duration {
@@ -662,103 +415,103 @@ async fn require_session(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let unauthorized = || error(StatusCode::UNAUTHORIZED, "session_required");
-    let Some(token) = cookie(request.headers()) else {
-        return unauthorized();
-    };
-    let auth = state.auth.lock().await;
-    let stored = match auth.sessions.validate(&auth.signer, &token) {
-        Ok(session) => session,
-        Err(
-            SessionStoreError::NotFound
-            | SessionStoreError::Revoked
-            | SessionStoreError::Security(_),
-        ) => return unauthorized(),
-        Err(SessionStoreError::Snapshot(_)) => {
+    // Account-free mode still keeps a revocable, signed browser session so
+    // every connection has an independent control lease and CSRF token.
+    // A missing or stale cookie is replaced automatically on the first request.
+    let supplied_token = cookie(request.headers());
+    let issued = with_auth(state.auth.clone(), move |auth| {
+        let now = now_seconds();
+        if let Some(token) = supplied_token.as_deref()
+            && let Ok(stored) = auth.sessions.validate(&auth.signer, token)
+        {
+            return Ok((
+                stored.claims.session_id,
+                Role::Admin,
+                stored.claims.expires_at,
+                stored.claims.csrf_token,
+                None,
+            ));
+        }
+        auth.sessions.purge_expired(now);
+        if auth.sessions.len() >= 256 {
+            return Err("session_limit");
+        }
+        let (token, claims) = auth
+            .sessions
+            .issue(&auth.signer, Role::Admin)
+            .map_err(|_| "session_issue_failed")?;
+        if auth.database.save_sessions(&auth.sessions).is_err() {
+            auth.sessions.revoke(claims.session_id, now);
+            return Err("storage_error");
+        }
+        Ok((
+            claims.session_id,
+            Role::Admin,
+            claims.expires_at,
+            claims.csrf_token.clone(),
+            Some((token, claims.csrf_token)),
+        ))
+    })
+    .await;
+    let (session_id, role, expires_at, csrf_token, issued) = match issued {
+        Ok(Ok(value)) => value,
+        Ok(Err("session_limit")) => {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "session_limit");
+        }
+        Ok(Err("storage_error")) => {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+        }
+        Ok(Err(_)) | Err(_) => {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "session_store_error");
         }
     };
-    let session_id = stored.claims.session_id;
     if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
         let supplied = request
             .headers()
             .get("x-csrf-token")
             .and_then(|value| value.to_str().ok());
-        if validate_csrf(&stored.claims.csrf_token, supplied).is_err() {
+        if validate_csrf(&csrf_token, supplied).is_err() {
             return error(StatusCode::FORBIDDEN, "csrf_invalid");
         }
     }
-    // Preserve auth -> control lock order so logout cannot race restoration.
     let mut control = state.control.lock().await;
     control.ensure_session_until(
         session_id,
-        Duration::from_secs(stored.claims.expires_at.saturating_sub(now_seconds())),
+        Duration::from_secs(expires_at.saturating_sub(now_seconds())),
     );
-    let Some(ended) = control.session(session_id) else {
-        return unauthorized();
-    };
+    let ended = control
+        .session(session_id)
+        .expect("anonymous session was just installed");
     drop(control);
-    drop(auth);
     request.extensions_mut().insert(Session {
         id: session_id,
         ended,
-        role: stored.role,
-        token,
+        role,
     });
-    next.run(request).await
-}
-
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(token) = cookie(&headers) else {
-        return error(StatusCode::UNAUTHORIZED, "session_required");
-    };
-    let mut auth = state.auth.clone().lock_owned().await;
-    // A revoked token is accepted only here, so a failed durable revocation can
-    // be retried. It cannot open video, status, input, or a fresh lease.
-    let stored = match auth.sessions.validate_for_logout(&auth.signer, &token) {
-        Ok(stored) => stored,
-        Err(_) => return error(StatusCode::UNAUTHORIZED, "session_required"),
-    };
-    let csrf = headers
-        .get("x-csrf-token")
-        .and_then(|value| value.to_str().ok());
-    if validate_csrf(&stored.claims.csrf_token, csrf).is_err() {
-        return error(StatusCode::FORBIDDEN, "csrf_invalid");
+    let mut response = next.run(request).await;
+    if let Some((token, csrf_token)) = issued {
+        let secure = state.public_origin.is_some();
+        let cookie = state
+            .auth
+            .lock()
+            .await
+            .signer
+            .cookie_header_secure(&token, secure);
+        let csrf = format!(
+            "ohmykvm_csrf={}; Path=/; SameSite=Strict{}",
+            csrf_token,
+            if secure { "; Secure" } else { "" }
+        );
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).expect("valid anonymous session cookie"),
+        );
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&csrf).expect("valid anonymous CSRF cookie"),
+        );
     }
-    auth.sessions
-        .revoke(stored.claims.session_id, now_seconds());
-    let session_id = stored.claims.session_id;
-    with_control(state.control.clone(), move |control| {
-        control.logout(session_id)
-    })
-    .await;
-    let event = AuditEvent::new(
-        now_seconds(),
-        stored.claims.session_id.to_string(),
-        "logout",
-        "allowed",
-    );
-    let saved = tokio::task::spawn_blocking(move || {
-        // Persist the security-critical revocation before the audit transaction.
-        // A failed audit must not restore access after a restart.
-        auth.database.save_sessions(&auth.sessions)?;
-        auth.database
-            .save_sessions_with_audit(&auth.sessions, &event)
-    })
-    .await;
-    if !matches!(saved, Ok(Ok(()))) {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
-    }
-    let mut headers = HeaderMap::new();
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_static("ohmykvm_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
-    );
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_static("ohmykvm_csrf=; Path=/; SameSite=Strict; Max-Age=0"),
-    );
-    (StatusCode::NO_CONTENT, headers).into_response()
+    response
 }
 
 async fn me(Extension(session): Extension<Session>) -> impl IntoResponse {
@@ -775,203 +528,18 @@ async fn audit(State(state): State<AppState>, Extension(session): Extension<Sess
     }
 }
 
-fn ensure_admin(auth: &AuthState, token: &str) -> Result<(), storage::UserManagementError> {
-    if !auth
-        .sessions
-        .validate(&auth.signer, token)
-        .is_ok_and(|session| session.role == Role::Admin)
-    {
-        return Err(storage::UserManagementError::Invalid(
-            "administrator session ended",
-        ));
-    }
-    Ok(())
-}
-
-fn user_error(failure: storage::UserManagementError) -> Response {
-    match failure {
-        storage::UserManagementError::Invalid("administrator session ended") => {
-            error(StatusCode::UNAUTHORIZED, "session_required")
-        }
-        storage::UserManagementError::Invalid(_) => error(StatusCode::BAD_REQUEST, "invalid_user"),
-        storage::UserManagementError::Conflict(_) => error(StatusCode::CONFLICT, "user_conflict"),
-        storage::UserManagementError::NotFound => error(StatusCode::NOT_FOUND, "user_not_found"),
-        storage::UserManagementError::Storage(_) => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error")
-        }
-    }
-}
-
-async fn list_users(
-    State(state): State<AppState>,
-    Extension(session): Extension<Session>,
-) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    match with_auth(
-        state.auth.clone(),
-        |auth| -> Result<Vec<storage::UserSummary>, storage::UserManagementError> {
-            auth.database.list_users()
-        },
-    )
-    .await
-    {
-        Ok(Ok(users)) => Json(json!({"users":users})).into_response(),
-        Ok(Err(failure)) => user_error(failure),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateUser {
-    username: String,
-    password: String,
-    role: Role,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateUser {
-    password: Option<String>,
-    role: Role,
-}
-
-async fn create_user(
-    State(state): State<AppState>,
-    Extension(session): Extension<Session>,
-    Json(user): Json<CreateUser>,
-) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    if !storage::validate_username(&user.username) || !(12..=1024).contains(&user.password.len()) {
-        return error(StatusCode::BAD_REQUEST, "invalid_user");
-    }
-    let Ok(Ok(hash)) =
-        tokio::task::spawn_blocking(move || Passwords::hash(user.password.as_bytes())).await
-    else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed");
-    };
-    let event = AuditEvent::new(
-        now_seconds(),
-        session.id.to_string(),
-        "create_user",
-        "success",
-    );
-    match with_auth(state.auth.clone(), move |auth| {
-        ensure_admin(auth, &session.token)?;
-        auth.database
-            .create_user(&user.username, &hash, user.role, &event)
+async fn get_configuration(State(state): State<AppState>) -> Response {
+    match with_auth(state.auth.clone(), |auth| {
+        auth.database.load_configuration()
     })
     .await
     {
-        Ok(Ok(user)) => (StatusCode::CREATED, Json(user)).into_response(),
-        Ok(Err(failure)) => user_error(failure),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-async fn update_user(
-    State(state): State<AppState>,
-    Extension(session): Extension<Session>,
-    ApiPath(id): ApiPath<String>,
-    Json(user): Json<UpdateUser>,
-) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    if user
-        .password
-        .as_ref()
-        .is_some_and(|value| !(12..=1024).contains(&value.len()))
-    {
-        return error(StatusCode::BAD_REQUEST, "invalid_user");
-    }
-    let hash = match user.password {
-        Some(password) => {
-            match tokio::task::spawn_blocking(move || Passwords::hash(password.as_bytes())).await {
-                Ok(Ok(hash)) => Some(hash),
-                _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "password_hash_failed"),
-            }
-        }
-        None => None,
-    };
-    let event = AuditEvent::new(
-        now_seconds(),
-        session.id.to_string(),
-        "update_user",
-        "success",
-    );
-    let control = state.control.clone();
-    match with_auth(state.auth.clone(), move |auth| {
-        ensure_admin(auth, &session.token)?;
-        let mut sessions = auth.sessions.clone();
-        let mut revoked = sessions.revoke_user(&id, event.at);
-        revoked.extend(sessions.revoke_unattributed(event.at));
-        let user = auth
-            .database
-            .update_user(&id, hash.as_deref(), user.role, &event, &sessions)?;
-        auth.sessions = sessions;
-        let mut control = control.blocking_lock();
-        for id in &revoked {
-            control.logout(*id);
-        }
-        Ok::<_, storage::UserManagementError>((user, revoked))
-    })
-    .await
-    {
-        Ok(Ok((user, _))) => Json(user).into_response(),
-        Ok(Err(failure)) => user_error(failure),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-async fn delete_user(
-    State(state): State<AppState>,
-    Extension(session): Extension<Session>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    let event = AuditEvent::new(
-        now_seconds(),
-        session.id.to_string(),
-        "delete_user",
-        "success",
-    );
-    let control = state.control.clone();
-    match with_auth(state.auth.clone(), move |auth| {
-        ensure_admin(auth, &session.token)?;
-        let mut sessions = auth.sessions.clone();
-        let mut revoked = sessions.revoke_user(&id, event.at);
-        revoked.extend(sessions.revoke_unattributed(event.at));
-        auth.database.delete_user(&id, &event, &sessions)?;
-        auth.sessions = sessions;
-        let mut control = control.blocking_lock();
-        for id in &revoked {
-            control.logout(*id);
-        }
-        Ok::<_, storage::UserManagementError>(revoked)
-    })
-    .await
-    {
-        Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(failure)) => user_error(failure),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    }
-}
-
-async fn get_configuration(
-    State(state): State<AppState>,
-    Extension(session): Extension<Session>,
-) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    match with_auth(state.auth.clone(), |auth| auth.database.load_configuration()).await {
-        Ok(Ok(configuration)) => Json(json!({"configuration":configuration, "active_revision":state.configuration.revision, "restart_required":configuration != *state.configuration})).into_response(),
+        Ok(Ok(configuration)) => Json(json!({
+            "configuration": configuration,
+            "active_revision": state.configuration.revision,
+            "restart_required": configuration != *state.configuration,
+        }))
+        .into_response(),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
 }
@@ -981,9 +549,6 @@ async fn put_configuration(
     Extension(session): Extension<Session>,
     Json(configuration): Json<configuration::ServerConfiguration>,
 ) -> Response {
-    if !session.role.allows(Permission::Configure) {
-        return error(StatusCode::FORBIDDEN, "forbidden");
-    }
     let event = AuditEvent::new(
         now_seconds(),
         session.id.to_string(),
@@ -991,11 +556,6 @@ async fn put_configuration(
         "success",
     );
     match with_auth(state.auth.clone(), move |auth| {
-        if ensure_admin(auth, &session.token).is_err() {
-            return Err(storage::SaveConfigurationError::Storage(
-                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "session ended").into(),
-            ));
-        }
         auth.database
             .save_configuration(configuration.revision, &configuration, &event)
     })
@@ -1330,7 +890,6 @@ mod http_tests {
                 id: Uuid::new_v4(),
                 ended: ended.clone(),
                 role: Role::Viewer,
-                token: String::new(),
             };
             let mut headers = HeaderMap::new();
             headers.insert(header::ACCEPT, HeaderValue::from_static("image/jpeg"));
@@ -1393,47 +952,24 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn auth_origin_csrf_and_session_revocation_are_enforced_at_http_boundary() {
-        let state = new_state(true, b"integration-test-session-key").unwrap();
+    async fn first_request_enters_console_and_sets_anonymous_session() {
+        let state = new_state(true, b"anonymous-access-test-key").unwrap();
         let app = build_router(state, PathBuf::from("/tmp/ohmykvm-no-console"));
-
         let response = app
             .clone()
             .oneshot(request(axum::http::Method::GET, "/api/v1/status"))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/login")
-                    .header(header::HOST, HOST)
-                    .header(header::ORIGIN, "http://evil.invalid")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/login")
-                    .header(header::HOST, HOST)
-                    .header(header::ORIGIN, ORIGIN)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let cookies: Vec<String> = response
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .count(),
+            2
+        );
+        let cookies = response
             .headers()
             .get_all(header::SET_COOKIE)
             .iter()
@@ -1446,14 +982,8 @@ mod http_tests {
                     .unwrap()
                     .to_owned()
             })
-            .collect();
-        assert_eq!(cookies.len(), 2);
+            .collect::<Vec<_>>();
         let cookie = cookies.join("; ");
-        let csrf = cookies
-            .iter()
-            .find_map(|value| value.strip_prefix("ohmykvm_csrf="))
-            .unwrap();
-
         let response = app
             .clone()
             .oneshot(
@@ -1470,18 +1000,21 @@ mod http_tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let me: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(me["role"], "operator");
+        assert_eq!(me["role"], "admin");
+    }
 
+    #[tokio::test]
+    async fn anonymous_mutations_keep_origin_and_csrf_protection() {
+        let state = new_state(true, b"anonymous-csrf-test-key").unwrap();
+        let app = build_router(state, PathBuf::from("/tmp/ohmykvm-no-console"));
         let response = app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/logout")
+                    .method(axum::http::Method::GET)
+                    .uri("/api/v1/status")
                     .header(header::HOST, HOST)
-                    .header(header::ORIGIN, ORIGIN)
-                    .header(header::COOKIE, &cookie)
-                    .header("x-csrf-token", "wrong")
+                    .header(header::ORIGIN, "http://evil.invalid")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1493,48 +1026,29 @@ mod http_tests {
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/logout")
-                    .header(header::HOST, HOST)
-                    .header(header::ORIGIN, ORIGIN)
-                    .header(header::COOKIE, &cookie)
-                    .header("x-csrf-token", csrf)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
                     .method(axum::http::Method::GET)
-                    .uri("/api/v1/me")
+                    .uri("/api/v1/status")
                     .header(header::HOST, HOST)
-                    .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn viewer_role_cannot_request_a_control_lease() {
-        let state = new_state(true, b"viewer-test-session-key").unwrap();
-        let (token, claims) = {
-            let mut auth = state.auth.lock().await;
-            let signer = auth.signer.clone();
-            auth.sessions.issue(&signer, Role::Viewer).unwrap()
-        };
-        state.control.lock().await.ensure_session(claims.session_id);
-        let cookie = format!(
-            "{SESSION_COOKIE_NAME}={token}; ohmykvm_csrf={}",
-            claims.csrf_token
-        );
-        let app = build_router(state, PathBuf::from("/tmp/ohmykvm-no-console"));
+        let cookies = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| {
+                value
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let cookie = cookies.join("; ");
         let response = app
             .oneshot(
                 axum::http::Request::builder()
@@ -1542,8 +1056,7 @@ mod http_tests {
                     .uri("/api/v1/control/lease")
                     .header(header::HOST, HOST)
                     .header(header::ORIGIN, ORIGIN)
-                    .header(header::COOKIE, cookie)
-                    .header("x-csrf-token", claims.csrf_token)
+                    .header(header::COOKIE, &cookie)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         json!({"connection_id": Uuid::new_v4()}).to_string(),
@@ -1553,62 +1066,5 @@ mod http_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    }
-
-    #[tokio::test]
-    async fn login_rate_limit_ignores_untrusted_forwarded_headers() {
-        let state = new_state(true, b"login-rate-test-session-key").unwrap();
-        let app = build_router(state, PathBuf::from("/tmp/ohmykvm-no-console"));
-        for attempt in 0..LOGIN_RATE_CAPACITY {
-            let response = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method(axum::http::Method::POST)
-                        .uri("/api/v1/auth/login")
-                        .header(header::HOST, HOST)
-                        .header(header::ORIGIN, ORIGIN)
-                        .header("x-forwarded-for", "192.0.2.10")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::NO_CONTENT,
-                "attempt {attempt}"
-            );
-        }
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/login")
-                    .header(header::HOST, HOST)
-                    .header(header::ORIGIN, ORIGIN)
-                    .header("x-forwarded-for", "192.0.2.10")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/v1/auth/login")
-                    .header(header::HOST, HOST)
-                    .header(header::ORIGIN, ORIGIN)
-                    .header("x-forwarded-for", "192.0.2.11")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

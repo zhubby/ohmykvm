@@ -29,7 +29,7 @@ function inForeground() {
   return !document.hidden && document.hasFocus()
 }
 
-export function useControl(onSessionEnd: () => void, enabled: boolean) {
+export function useControl(enabled: boolean) {
   const [status, setStatus] = useState<Status | null>(null)
   const [mode, setMode] = useState<string>()
   const [statusFailed, setStatusFailed] = useState(false)
@@ -78,13 +78,12 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
     setNotice('键鼠已释放')
     void leaseRequest('DELETE', { lease_id: current.id }).then(response => {
       if (connection.current?.socket !== current.socket) return
-      if (response.status === 401) return onSessionEnd()
       if (!response.ok && response.status !== 404) throw new Error()
     }).catch(() => {
       // An unconfirmed release must not keep the old connection alive.
       if (!lease.current) current.socket.close()
     })
-  }, [clear, send, onSessionEnd])
+  }, [clear, send])
 
   const pause = useCallback(() => {
     setPaused(true)
@@ -116,7 +115,6 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
         const response = await leaseRequest('POST', { connection_id: target.id })
         if (!response.ok) {
           if (ticket !== attempt.current) return
-          if (response.status === 401) return onSessionEnd()
           if (response.status === 403) {
             setDenied(true)
             return
@@ -149,7 +147,7 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
       }
     }
     void claim()
-  }, [ready, status, onSessionEnd, relinquish, send])
+  }, [ready, status, relinquish, send])
 
   useEffect(() => {
     let stopped = false
@@ -224,7 +222,6 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
       try {
         const response = await fetch('/api/v1/status', { signal: AbortSignal.timeout(2500) })
         if (stopped) return
-        if (response.status === 401) return onSessionEnd()
         if (!response.ok) throw new Error()
         const current: Status = await response.json()
         if (stopped) return
@@ -234,8 +231,7 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
         setStatusFailed(false)
       } catch {
         if (stopped) return
-        // Stale telemetry cannot authorize input. Keep the last known device
-        // mode and let the authenticated video stream run independently.
+        // Stale telemetry cannot authorize input. Clear the lease until status recovers.
         setStatus(null)
         setStatusFailed(true)
         relinquish()
@@ -247,7 +243,7 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
       stopped = true
       window.clearTimeout(timer)
     }
-  }, [onSessionEnd, relinquish])
+  }, [relinquish])
 
   useEffect(() => {
     const background = () => {

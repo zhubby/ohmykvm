@@ -37,7 +37,6 @@ async function contrast(locator: Locator) {
     return (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05)
   })
 }
-
 const viewports = [
   { name: 'desktop', width: 1440, height: 1000 },
   { name: 'mobile', width: 390, height: 844 },
@@ -54,7 +53,7 @@ for (const viewport of viewports) {
     const owner = page.getByText('由你控制', { exact: true })
     const lock = page.getByRole('button', { name: '锁定指针', exact: true })
     const fullscreen = page.getByRole('button', { name: '全屏', exact: true })
-    const logout = page.getByRole('button', { name: '退出会话', exact: true })
+    const settings = page.getByRole('button', { name: '设备设置', exact: true })
 
     await expect(title).toBeVisible()
     await expect(page).toHaveTitle(/^OhMyKVM \/ /)
@@ -70,7 +69,7 @@ for (const viewport of viewports) {
     }).toBe(true)
     await expect(page.locator('.stream-sequence')).not.toHaveText('#000000')
     await expect(fullscreen).toBeEnabled()
-    await expect(logout).toBeEnabled()
+    await expect(settings).toBeEnabled()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
     expect(await contrast(title), 'Main heading contrast').toBeGreaterThanOrEqual(7)
@@ -78,7 +77,7 @@ for (const viewport of viewports) {
     expect(await contrast(owner), 'Control state contrast').toBeGreaterThanOrEqual(4.5)
     expect(await contrast(lock), 'Pointer lock button text contrast').toBeGreaterThanOrEqual(4.5)
 
-    for (const target of [image, owner, lock, fullscreen, logout]) {
+    for (const target of [image, owner, lock, fullscreen, settings]) {
       const bounds = await target.boundingBox()
       expect(bounds).not.toBeNull()
       expect(bounds!.x).toBeGreaterThanOrEqual(0)
@@ -89,27 +88,5 @@ for (const viewport of viewports) {
 
     await page.locator('.video-frame').click()
     await expect(page.locator('.video-frame')).toBeFocused()
-  })
-}
-
-for (const viewport of viewports.slice(0, 2)) {
-  test(`${viewport.name} 登录表单保持可读且没有横向溢出`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    await page.route('**/api/v1/auth/status', route => route.fulfill({ json: { dev_mode: false, initialized: true } }))
-    await page.route('**/api/v1/me', route => route.fulfill({ status: 401, json: { error: 'session_required' } }))
-    await page.goto('/', { waitUntil: 'domcontentloaded' })
-
-    const title = page.getByRole('heading', { name: '本机登录', exact: true })
-    await expect(title).toBeVisible()
-    await expect(page).toHaveTitle(/^OhMyKVM \/ /)
-    const intro = page.getByRole('region', { name: 'OhMyKVM 远程控制', exact: true })
-    await expect(intro.locator('.brand-name')).toHaveText('OhMyKVM')
-    await expect(intro.locator('.auth-intro-footer')).toContainText('OhMyKVM')
-    await expect(page.getByLabel('账号', { exact: true })).toBeEnabled()
-    await expect(page.getByLabel('密码', { exact: true })).toBeEnabled()
-    expect(await contrast(title), 'Authentication heading contrast').toBeGreaterThanOrEqual(7)
-    expect(await contrast(page.getByRole('button', { name: '登录', exact: true })), 'Authentication action contrast').toBeGreaterThanOrEqual(4.5)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await page.screenshot({ path: testInfo.outputPath(`login-${viewport.name}.png`), fullPage: true, animations: 'disabled' })
   })
 }

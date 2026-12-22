@@ -16,7 +16,6 @@ const binary = build.trim().split('\n').map(line => JSON.parse(line)).find(item 
 const directory = mkdtempSync(join(tmpdir(), 'kvm-runtime-'))
 const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OHMYKVM_')))
 Object.assign(environment, { OHMYKVM_DATABASE: join(directory, 'state.sqlite3'), OHMYKVM_SESSION_KEY: randomBytes(32).toString('hex') })
-const credentials = { username: 'runtime-test-admin', password: randomBytes(24).toString('hex') }
 let child, origin, log = '', cookie = '', csrf = '', websocket
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 async function start(hardware = false) {
@@ -50,6 +49,15 @@ async function stop(signal = 'SIGTERM') {
 function call(method, path, body) {
   return fetch(origin + path, { method, headers: { Origin: origin, Cookie: cookie, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(3500) })
 }
+function rememberCookies(response) {
+  const cookies = response.headers.getSetCookie()
+  if (!cookies.length) return
+  const values = cookies.map(value => value.split(';')[0])
+  cookie = values.join('; ')
+  const csrfCookie = values.find(value => value.startsWith('ohmykvm_csrf='))
+  if (csrfCookie) csrf = csrfCookie.slice('ohmykvm_csrf='.length)
+}
+
 function receive(ws) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { cleanup(); reject(new Error('WebSocket response timeout')) }, 3500)
@@ -71,13 +79,11 @@ async function input(lease, sequence, type, payload) {
 }
 try {
   await start()
-  const setup = await call('POST', '/api/v1/auth/setup', credentials)
-  assert.equal(setup.status, 201)
-  const login = await call('POST', '/api/v1/auth/login', credentials)
-  assert.equal(login.status, 204)
-  const cookies = login.headers.getSetCookie()
-  cookie = cookies.map(value => value.split(';')[0]).join('; ')
-  csrf = cookies.find(value => value.startsWith('ohmykvm_csrf=')).split(';')[0].split('=')[1]
+  const firstStatus = await call('GET', '/api/v1/status')
+  assert.equal(firstStatus.status, 200)
+  rememberCookies(firstStatus)
+  assert.ok(cookie.includes('ohmykvm_session='))
+  assert.ok(csrf)
   const ready = await connect()
   const acquired = await call('POST', '/api/v1/control/lease', { connection_id: ready.connection_id })
   assert.equal(acquired.status, 201)
@@ -106,10 +112,9 @@ try {
   assert.equal(capabilities.hid.value, null)
   const hardwareReady = await connect()
   assert.equal((await call('POST', '/api/v1/control/lease', { connection_id: hardwareReady.connection_id })).status, 503)
-  assert(!log.includes(credentials.password))
   assert(!log.includes(csrf))
   assert(!log.includes(cookie))
-  console.log('Runtime recovery passed crash_neutral=true durable_session=true stale_lease_rejected=true hardware_unavailable_readonly=true logs_redacted=true')
+  console.log('Runtime recovery passed crash_neutral=true anonymous_session=true stale_lease_rejected=true hardware_unavailable_readonly=true logs_redacted=true')
 } finally {
   websocket?.close()
   await stop()

@@ -11,7 +11,6 @@ type Props = {
   resume: () => void
   live: boolean
   onFrame: (sequence: number | null) => void
-  onSessionEnd: () => void
   onError: (message: string) => void
 }
 
@@ -94,7 +93,7 @@ function pointerInput(send: Props['send']) {
   }
 }
 
-export default function VideoFrame({ ref, available, isControl, send, pause, resume, live, onFrame, onSessionEnd, onError }: Props) {
+export default function VideoFrame({ ref, available, isControl, send, pause, resume, live, onFrame, onError }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [dark, setDark] = useState(false)
@@ -112,8 +111,8 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
   }, [isControl, pointer, send])
 
   useEffect(() => {
-    if (available) return playMjpeg(image.current!, onFrame, onSessionEnd, setDark, onError)
-  }, [available, onFrame, onSessionEnd, onError])
+    if (available) return playMjpeg(image.current!, onFrame, setDark, onError)
+  }, [available, onFrame, onError])
 
   useLayoutEffect(() => {
     const element = frame.current!

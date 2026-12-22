@@ -3,9 +3,12 @@
 //! Input state and control leases are intentionally absent from this database.
 
 use crate::configuration::{ConfigurationError, ServerConfiguration};
-use kvm_security::{AuditEvent, Role, SessionStore};
+#[cfg(test)]
+use kvm_security::Role;
+use kvm_security::{AuditEvent, SessionStore};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, io, path::Path, time::Duration};
+#[cfg(test)]
 use uuid::Uuid;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -55,6 +58,7 @@ impl From<Error> for SaveConfigurationError {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct User {
     pub id: String,
@@ -88,13 +92,6 @@ impl Database {
 
     pub fn memory() -> Result<Self> {
         Self::prepare(Connection::open_in_memory()?)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_query_only(&self, enabled: bool) {
-        self.connection
-            .pragma_update(None, "query_only", enabled)
-            .unwrap();
     }
 
     fn prepare(mut connection: Connection) -> Result<Self> {
@@ -159,6 +156,7 @@ impl Database {
         Ok(Self { connection })
     }
 
+    #[cfg(test)]
     pub fn is_initialized(&self) -> Result<bool> {
         Ok(self
             .connection
@@ -166,6 +164,7 @@ impl Database {
     }
 
     /// Atomically create the first administrator and its audit record.
+    #[cfg(test)]
     pub fn initialize_admin(&self, username: &str, password_hash: &str, now: u64) -> Result<()> {
         if username.is_empty() || username.len() > 128 || username.trim() != username {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid username").into());
@@ -199,6 +198,7 @@ impl Database {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn user(&self, username: &str) -> Result<Option<User>> {
         let row = self
             .connection
@@ -258,6 +258,7 @@ impl Database {
     }
 
     /// Commit session issuance or revocation with its corresponding audit event.
+    #[cfg(test)]
     pub fn save_sessions_with_audit(
         &self,
         sessions: &SessionStore,
@@ -927,6 +928,6 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 #[path = "users.rs"]
 mod users;
-pub use users::{UserManagementError, UserSummary, validate_username};

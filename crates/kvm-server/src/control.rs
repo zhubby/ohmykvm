@@ -157,11 +157,6 @@ impl Control {
         }
     }
 
-    #[cfg(test)]
-    pub fn ensure_session(&mut self, id: Uuid) -> Uuid {
-        self.ensure_session_until(id, SESSION_TTL)
-    }
-
     pub fn ensure_session_until(&mut self, id: Uuid, ttl: Duration) -> Uuid {
         if self.session(id).is_some() {
             return id;
@@ -201,6 +196,7 @@ impl Control {
             .map(|s| s.end.subscribe())
     }
 
+    #[cfg(test)]
     pub fn logout(&mut self, id: Uuid) {
         self.sessions.remove(&id);
         self.connections.retain(|_, conn| conn.session != id);

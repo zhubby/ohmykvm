@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('状态请求异常不打断视频，释放输入，恢复后自动接管，401 结束会话', async ({ page }) => {
+test('状态请求异常不打断视频，释放输入，恢复后自动接管，匿名访问持续可用', async ({ page }) => {
   let statusCode = 503
   let failures = 0
   let streams = 0
@@ -26,7 +26,7 @@ test('状态请求异常不打断视频，释放输入，恢复后自动接管�
   await expect.poll(state).toMatchObject({ lease: { active: false } })
 
   statusCode = 200
-  await expect(owner).toBeVisible()
+  await expect(owner).toBeVisible({ timeout: 10_000 })
   await page.locator('.video-frame').click()
   await page.keyboard.down('a')
   await expect.poll(state).toMatchObject({ hid: { keys_down: 1 } })
@@ -47,9 +47,9 @@ test('状态请求异常不打断视频，释放输入，恢复后自动接管�
   statusCode = 200
   await expect(owner).toBeVisible()
   statusCode = 401
-  await expect(page.getByText('会话已结束')).toBeVisible()
-  await expect(image).toHaveCount(0)
-  await expect.poll(state).toMatchObject({ lease: { active: false } })
+  await expect(owner).not.toBeVisible()
+  await expect(image).toBeVisible()
+  await expect(page.getByRole('heading', { name: '本机登录', exact: true })).toHaveCount(0)
 })
 
 test('慢首帧后冻结与 EOF 均自动重连，画面和帧号随收到的 JPEG 更新', async ({ page }) => {
@@ -195,8 +195,8 @@ test('单帧解码后才请求下一帧，兼容旧服务，协商后携带帧�
   await expect(image).toHaveJSProperty('naturalWidth', 32)
   await expect(page.locator('.stream-sequence')).toHaveText('#000025')
   await page.evaluate(() => window.dispatchEvent(new Event('expire-video')))
-  await expect(page.getByText('会话已结束')).toBeVisible()
-  await expect(image).toHaveCount(0)
+  await expect(page.getByText(/视频请求失败（HTTP 401）/)).toBeVisible()
+  await expect(image).toBeHidden()
 })
 
 test('视频连接数已满时提示原因并自动重试', async ({ page }) => {

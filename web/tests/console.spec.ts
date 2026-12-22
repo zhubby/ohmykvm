@@ -163,32 +163,13 @@ test('前台会话自动接管，失焦释放键鼠并让等待中的会话接�
   }
 })
 
-test('退出会话终止已打开的视频流，重新进入后自动接管且无按键残留', async ({ page }) => {
+test('页面刷新后匿名会话继续显示视频并保持控制租约安全释放', async ({ page }) => {
   await openConsole(page)
   await expect(owner(page)).toBeVisible()
   await page.locator('.video-frame').click()
   await page.keyboard.down('a')
   await expectInput(page, true, 1, 0)
-
-  // This reader survives React unmounting the image. The server must end the stream.
-  const reader = await page.evaluateHandle(async () => {
-    const response = await fetch('/video/stream.mjpeg', { cache: 'no-store' })
-    const reader = response.body!.getReader()
-    if (!response.ok || (await reader.read()).done) throw new Error('MJPEG stream unavailable')
-    return reader
-  })
-  await page.getByRole('button', { name: '退出会话' }).click()
-  const enter = page.getByRole('button', { name: '进入模拟器' })
-  await expect(enter).toBeVisible()
-  await expect(image(page)).toHaveCount(0)
-  expect((await page.request.get('/api/v1/status')).status()).toBe(401)
-  await reader.evaluate(async stream => {
-    while (!(await stream.read()).done) {
-      // Drain frames buffered before logout.
-    }
-  })
-
-  await enter.click()
+  await page.reload({ waitUntil: 'domcontentloaded' })
   await expect(image(page)).toHaveJSProperty('naturalWidth', 1280)
   await expect(owner(page)).toBeVisible()
   await expectInput(page, true, 0, 0)

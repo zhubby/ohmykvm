@@ -48,7 +48,6 @@ async function* frames(body: ReadableStream<Uint8Array>) {
   }
 }
 
-class SessionEnded extends Error {}
 
 // Some Chromium builds can leave decode() pending when compositor ticks
 // stop. Decode the same JPEG independently, then stay on that path for this
@@ -102,7 +101,6 @@ async function* videoFrames(signal: AbortSignal) {
     const headers = new Headers({ Accept: 'image/jpeg, multipart/x-mixed-replace' })
     if (canWait) headers.set('X-After-Frame-Seq', String(last))
     const response = await fetch('/video/stream.mjpeg', { cache: 'no-store', signal, headers })
-    if (response.status === 401) throw new SessionEnded()
     if (response.status === 429) throw new VideoError('视频连接数已满')
     if (response.status === 503) throw new VideoError('采集画面暂不可用')
     if (!response.ok) throw new VideoError(`视频请求失败（HTTP ${response.status}）`)
@@ -139,7 +137,6 @@ async function* videoFrames(signal: AbortSignal) {
 export function playMjpeg(
   image: HTMLImageElement,
   onFrame: (sequence: number | null) => void,
-  onSessionEnd: () => void,
   onDark: (dark: boolean) => void,
   onError: (message: string) => void,
 ) {
@@ -212,11 +209,6 @@ export function playMjpeg(
       throw new VideoError('视频流已中断')
     } catch (error) {
       if (stopped) return
-      if (error instanceof SessionEnded) {
-        stopped = true
-        onSessionEnd()
-        return
-      }
       const reason = controller.signal.aborted ? (received ? '视频帧超时' : '首帧超时')
         : error instanceof VideoError ? error.message : '视频连接失败'
       onError(reason + '，正在重试…')
