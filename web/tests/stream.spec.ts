@@ -133,12 +133,12 @@ test('慢首帧后冻结与 EOF 均自动重连，画面和帧号随收到的 JP
   await expect(image).toBeVisible()
 })
 
-test('慢速单帧请求等上一帧解码后再取最新画面，允许跳帧', async ({ page }) => {
+test('单帧解码后才请求下一帧，兼容旧服务，协商后携带帧号并忽略重复帧', async ({ page }) => {
   await page.addInitScript(() => {
     const original = window.fetch
     const decode = HTMLImageElement.prototype.decode
     let decoded = 0
-    const decodedAtRequest: number[] = []
+    const decodedAtRequest: [number, string | null][] = []
     Object.assign(window, { decodedAtRequest })
     HTMLImageElement.prototype.decode = async function () {
       await decode.call(this)
@@ -149,10 +149,10 @@ test('慢速单帧请求等上一帧解码后再取最新画面，允许跳帧',
       const url = input instanceof Request ? input.url : String(input)
       if (new URL(url, location.href).pathname !== '/video/stream.mjpeg') return original(input, init)
       const request = new Request(input, init)
-      decodedAtRequest.push(decoded)
+      decodedAtRequest.push([decoded, request.headers.get('X-After-Frame-Seq')])
       const attempt = decodedAtRequest.length
       if (request.headers.get('Accept')?.split(',')[0].trim() !== 'image/jpeg') return new Response(null, { status: 406 })
-      if (attempt > 2) {
+      if (attempt > 3) {
         await new Promise<void>(resolve => window.addEventListener('expire-video', () => resolve(), { once: true }))
         return new Response(null, { status: 401 })
       }
@@ -169,23 +169,29 @@ test('慢速单帧请求等上一帧解码后再取最新画面，允许跳帧',
             controller.close()
           }
           if (attempt === 1) setTimeout(finish, 250)
-          else window.addEventListener('finish-jpeg', finish, { once: true })
+          else if (attempt === 2) window.addEventListener('finish-jpeg', finish, { once: true })
+          else finish()
         },
       })
-      return new Response(body, { headers: {
+      const headers = new Headers({
         'Content-Type': 'image/jpeg', 'Content-Length': String(jpeg.length), 'X-Frame-Seq': attempt === 1 ? '7' : '25',
-      } })
+      })
+      // The first response is from a legacy server. The third simulates
+      // a wait expiring while the capture is stalled.
+      if (attempt > 1) headers.set('X-Frame-Wait', '1')
+      return new Response(body, { headers })
     }
   })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  const progress = () => page.evaluate(() => (window as Window & { decodedAtRequest?: number[] }).decodedAtRequest)
+  const progress = () => page.evaluate(() =>
+    (window as Window & { decodedAtRequest?: [number, string | null][] }).decodedAtRequest)
   const image = page.getByAltText('目标机视频')
-  await expect.poll(progress).toEqual([0, 1])
+  await expect.poll(progress).toEqual([[0, null], [1, null]])
   await expect(image).toBeVisible()
   await expect(image).toHaveJSProperty('naturalWidth', 16)
   await expect(page.locator('.stream-sequence')).toHaveText('#000007')
   await page.evaluate(() => window.dispatchEvent(new Event('finish-jpeg')))
-  await expect.poll(progress).toEqual([0, 1, 2])
+  await expect.poll(progress).toEqual([[0, null], [1, null], [2, '25'], [2, '25']])
   await expect(image).toHaveJSProperty('naturalWidth', 32)
   await expect(page.locator('.stream-sequence')).toHaveText('#000025')
   await page.evaluate(() => window.dispatchEvent(new Event('expire-video')))

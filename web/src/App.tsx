@@ -321,7 +321,7 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
         </div>
       </div>
     </header>
-    {settingsOpen ? <AdminSettings onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
+    {settingsOpen ? <AdminSettings activeFps={video?.fps} onClose={() => setSettingsOpen(false)} onSessionEnd={onSessionEnd} /> : <main className="workspace">
       <div className="workspace-heading">
         <div>
           <p className="eyebrow">WORKSPACE <ChevronRight size={12} /> {hardware ? 'HARDWARE' : simulator ? 'SIMULATOR' : 'CONNECTING'}</p>

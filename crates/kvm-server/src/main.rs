@@ -73,8 +73,6 @@ struct Session {
 
 const LOGIN_RATE_CAPACITY: u32 = 5;
 const LOGIN_RATE_REFILL: f64 = 1.0 / 60.0;
-const INPUT_RATE_CAPACITY: u32 = 120;
-const INPUT_RATE_REFILL: f64 = 60.0;
 
 // Rate-limit buckets require elapsed time that never moves backwards. Keep a
 // process-level origin so every request shares one monotonic clock.
@@ -265,7 +263,7 @@ fn configure_devices(state: &mut AppState) -> Result<(), Box<dyn std::error::Err
     if !path.is_absolute() {
         return Err("capture socket must be absolute".into());
     }
-    let (frames, capture) = hardware::start(path, state.configuration.video_mode.clone());
+    let (frames, capture) = hardware::start(path, kvm_agent::v4l2::hardware_video_mode()?);
     state.video = frames;
     state.hardware_capture = Some(capture);
     let hid_path = std::env::var_os("OHMYKVM_HID_SOCKET").map(PathBuf::from);
@@ -1172,11 +1170,10 @@ async fn control_socket(mut socket: WebSocket, state: AppState, session: Session
         return;
     };
     let ready = json!({"type":"ready","connection_id":id});
-    let mut input_limits = RateLimiter::new(
-        std::num::NonZeroU32::new(INPUT_RATE_CAPACITY).unwrap(),
-        INPUT_RATE_REFILL,
-    )
-    .expect("input rate limiter configuration is valid");
+    // Bound work before parsing even malformed traffic. Normal input is
+    // metered by class in Control. Disconnect floods to release held keys.
+    let mut flood_limit = RateLimiter::new(std::num::NonZeroU32::new(1024).unwrap(), 800.0)
+        .expect("input rate limiter configuration is valid");
     let mut last_rejection_audit = None::<Instant>;
     if send(&mut socket, ready).await {
         loop {
@@ -1189,12 +1186,8 @@ async fn control_socket(mut socket: WebSocket, state: AppState, session: Session
                 }
                 message = socket.recv() => match message {
                     Some(Ok(Message::Text(text))) => {
-                        if !input_limits.allow("connection", monotonic_now()) {
-                            json!({"type":"input_error","error":"rate_limited"})
-                        } else {
-                            let text = text.to_string();
-                            with_control(state.control.clone(), move |control| control.input(id, &text)).await
-                        }
+                        if !flood_limit.allow("connection", monotonic_now()) { break; }
+                        with_control(state.control.clone(), move |control| control.input(id, &text)).await
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => continue,
                     _ => break,
@@ -1232,26 +1225,42 @@ async fn send(socket: &mut WebSocket, reply: Value) -> bool {
 
 async fn video_stream(
     State(state): State<AppState>,
-    Extension(session): Extension<Session>,
+    Extension(mut session): Extension<Session>,
     headers: HeaderMap,
 ) -> Response {
     let Ok(slot) = state.video_slots.clone().try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "connection_limit");
     };
     let write_timeout = Duration::from_secs(state.configuration.video_write_timeout_seconds);
+    let mut frames = state.video.subscribe();
     if state.hardware_capture.is_some() {
-        let frame = state.video.borrow().clone();
-        if frame.jpeg.is_empty() {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
-        }
         // Only opt-in clients request a finite response. Generic clients and
         // existing <img> embeds must continue to receive the multipart stream.
-        if headers
+        let single = headers
             .get(header::ACCEPT)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split(',').next())
-            .is_some_and(|first| first.trim().eq_ignore_ascii_case("image/jpeg"))
+            .is_some_and(|first| first.trim().eq_ignore_ascii_case("image/jpeg"));
+        if single
+            && let Some(after) = headers
+                .get("x-after-frame-seq")
+                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
         {
+            // wait_for checks the current value before sleeping, so a capture
+            // arriving during subscription cannot be missed. A timeout returns
+            // the unchanged sequence, which never resets the playback watchdog.
+            tokio::select! {
+                biased;
+                _ = session.ended.changed() => return error(StatusCode::UNAUTHORIZED, "session_required"),
+                _ = frames.wait_for(|frame| frame.seq != after || frame.jpeg.is_empty()) => (),
+                _ = tokio::time::sleep(Duration::from_millis(500)) => (),
+            }
+        }
+        let frame = frames.borrow().clone();
+        if frame.jpeg.is_empty() {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
+        }
+        if single {
             return (
                 [
                     (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
@@ -1260,7 +1269,14 @@ async fn video_stream(
                         header::HeaderName::from_static("x-frame-seq"),
                         HeaderValue::from(frame.seq),
                     ),
-                    (header::VARY, HeaderValue::from_static("Accept")),
+                    (
+                        header::HeaderName::from_static("x-frame-wait"),
+                        HeaderValue::from_static("1"),
+                    ),
+                    (
+                        header::VARY,
+                        HeaderValue::from_static("Accept, X-After-Frame-Seq"),
+                    ),
                 ],
                 streaming::jpeg(frame.jpeg, session.ended, slot, write_timeout),
             )
@@ -1276,7 +1292,7 @@ async fn video_stream(
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
             (header::VARY, "Accept"),
         ],
-        streaming::mjpeg(state.video.subscribe(), session.ended, slot, write_timeout),
+        streaming::mjpeg(frames, session.ended, slot, write_timeout),
     )
         .into_response()
 }
@@ -1289,6 +1305,72 @@ mod http_tests {
 
     const HOST: &str = "127.0.0.1:8787";
     const ORIGIN: &str = "http://127.0.0.1:8787";
+
+    #[tokio::test(start_paused = true)]
+    async fn jpeg_waits_only_for_unchanged_frames_and_stops_on_revocation_or_offline() {
+        let mut state = new_state(true, b"integration-test-session-key").unwrap();
+        state.hardware_capture = Some(Arc::new(std::sync::Mutex::new(hardware::CaptureState {
+            capability: kvm_protocol::Capability::unavailable(
+                kvm_protocol::DeviceState::Unknown,
+                "fixture",
+            ),
+            mode: state.configuration.video_mode.clone(),
+            metrics: Default::default(),
+            last_failure: None,
+        })));
+        let frame = |seq| video::Frame {
+            seq,
+            jpeg: Bytes::from_static(b"jpeg"),
+        };
+        state.video = watch::channel(frame(7)).0;
+        state.video_slots = Arc::new(Semaphore::new(1));
+        let (revoke, ended) = watch::channel(());
+        let pull = |after: u64| {
+            let session = Session {
+                id: Uuid::new_v4(),
+                ended: ended.clone(),
+                role: Role::Viewer,
+                token: String::new(),
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT, HeaderValue::from_static("image/jpeg"));
+            headers.insert("x-after-frame-seq", HeaderValue::from(after));
+            video_stream(State(state.clone()), Extension(session), headers)
+        };
+        let start = tokio::time::Instant::now();
+        let response = pull(3).await;
+        assert_eq!(response.headers()["x-frame-wait"], "1");
+        assert_eq!(response.headers()["x-frame-seq"], "7");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        drop(response);
+
+        let waiting = tokio::spawn(pull(7));
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        assert_eq!(state.video_slots.available_permits(), 0);
+        state.video.send_replace(frame(8));
+        state.video.send_replace(frame(10));
+        assert_eq!(waiting.await.unwrap().headers()["x-frame-seq"], "10");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        // A stalled capture must not pin the viewer slot indefinitely.
+        assert_eq!(pull(10).await.headers()["x-frame-seq"], "10");
+        assert_eq!(start.elapsed(), Duration::from_millis(500));
+        let waiting = tokio::spawn(pull(10));
+        tokio::task::yield_now().await;
+        state.video.send_modify(|frame| frame.jpeg = Bytes::new());
+        assert_eq!(
+            waiting.await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        state.video.send_replace(frame(11));
+        let waiting = tokio::spawn(pull(11));
+        tokio::task::yield_now().await;
+        drop(revoke);
+        assert_eq!(waiting.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(start.elapsed(), Duration::from_millis(500));
+        assert_eq!(state.video_slots.available_permits(), 1);
+    }
 
     #[test]
     fn rate_limit_clock_uses_the_process_monotonic_origin() {

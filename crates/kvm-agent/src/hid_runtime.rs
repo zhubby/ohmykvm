@@ -13,6 +13,7 @@ use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
+    os::fd::AsRawFd,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -254,27 +255,32 @@ impl Client {
         Ok(())
     }
 
+    fn flush_response(&mut self) -> bool {
+        match self.stream.write(&self.output[self.output_offset..]) {
+            Ok(0) => return false,
+            Ok(count) => self.output_offset += count,
+            Err(error) => {
+                return matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                );
+            }
+        }
+        if self.output_offset < self.output.len() {
+            return true;
+        }
+        self.output.clear();
+        self.output_offset = 0;
+        !self.close_after_write
+    }
+
     /// At most one small read, one response write and one request per tick.
     fn step<B: HidBackend>(&mut self, watchdog: &mut HidWatchdog<B>) -> io::Result<bool> {
         if !self.handshake && self.accepted.elapsed() >= Duration::from_millis(MAX_LEASE_TTL_MS) {
             return Ok(false);
         }
         if !self.output.is_empty() {
-            match self.stream.write(&self.output[self.output_offset..]) {
-                Ok(0) => return Ok(false),
-                Ok(count) => self.output_offset += count,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(true),
-                Err(_) => return Ok(false),
-            }
-            if self.output_offset < self.output.len() {
-                return Ok(true);
-            }
-            self.output.clear();
-            self.output_offset = 0;
-            if self.close_after_write {
-                return Ok(false);
-            }
+            return Ok(self.flush_response());
         }
         if !self.input.contains(&b'\n') {
             let mut bytes = [0; 512];
@@ -303,7 +309,7 @@ impl Client {
             }
         };
         self.queue_response(response)?;
-        Ok(true)
+        Ok(self.flush_response())
     }
 
     fn handle<B: HidBackend>(
@@ -432,7 +438,50 @@ fn run_loop<B: HidBackend>(
             // A new watchdog always neutralizes and resets generation state.
             watchdog = HidWatchdog::new(watchdog.into_backend()).map_err(backend_io_error)?;
         }
-        thread::sleep(TICK_INTERVAL);
+        wait_for_activity(listener, client.as_ref())?;
+    }
+    Ok(())
+}
+
+/// Wake on the next request or writable response. The watchdog interval caps
+/// idle waits but does not limit the throughput of a busy control connection.
+fn wait_for_activity(listener: &UnixListener, client: Option<&Client>) -> io::Result<()> {
+    let mut fds = [
+        libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    if let Some(client) = client {
+        fds[1].fd = client.stream.as_raw_fd();
+        if !client.output.is_empty() {
+            // Stop reading while the previous response is backpressured.
+            fds[1].events = libc::POLLOUT;
+        } else if client.input.contains(&b'\n') {
+            // A previous read already buffered another complete request.
+            return Ok(());
+        }
+    }
+    // SAFETY: both descriptors are borrowed for the duration of poll. A
+    // negative client descriptor is ignored when no client is connected.
+    let result = unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as libc::nfds_t,
+            TICK_INTERVAL.as_millis() as i32,
+        )
+    };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -631,6 +680,67 @@ mod tests {
             assert!(Instant::now() < end, "condition did not become true");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn sequential_input_does_not_wait_for_each_watchdog_tick() {
+        let directory = TestDirectory::new();
+        let backend = SharedMemory::default();
+        let runtime = HidRuntime::start(directory.socket(), backend.clone()).unwrap();
+        let mut client = crate::hid_client::HidClient::connect(&directory.socket()).unwrap();
+        client
+            .grant(1, Duration::from_millis(MAX_LEASE_TTL_MS))
+            .unwrap();
+        // A 125 Hz mouse and simultaneous keys must not accumulate a queue.
+        // Use a whole burst to tolerate scheduler jitter on individual replies.
+        let start = Instant::now();
+        for sequence in 1..=100 {
+            client.write(1, sequence, pressed()).unwrap();
+        }
+        let elapsed = start.elapsed();
+        eprintln!("100 serial HID socket exchanges with a memory backend took {elapsed:?}");
+        client.revoke(1).unwrap();
+        assert_eq!(backend.last(), neutral());
+        assert_eq!(
+            backend
+                .reports()
+                .iter()
+                .filter(|r| **r == pressed())
+                .count(),
+            100
+        );
+        runtime.shutdown().unwrap();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "100 exchanges took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn buffered_requests_are_answered_in_order_before_another_socket_read() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let mut client = Client::new(stream).unwrap();
+        let mut watchdog = HidWatchdog::new(SharedMemory::default()).unwrap();
+        let mut reader = BufReader::new(peer);
+        reader.get_ref().set_nonblocking(true).unwrap();
+        client.input = br#"{"type":"hello","version":1}
+{"type":"hello","version":1}
+"#
+        .to_vec();
+        let mut line = String::new();
+        assert!(client.step(&mut watchdog).unwrap());
+        reader.read_line(&mut line).unwrap();
+        assert!(serde_json::from_str::<HidResponse>(&line).unwrap().ok);
+        line.clear();
+        assert!(client.step(&mut watchdog).unwrap());
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<HidResponse>(&line)
+                .unwrap()
+                .error
+                .as_deref(),
+            Some("handshake_complete")
+        );
     }
 
     #[test]

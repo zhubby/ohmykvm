@@ -39,7 +39,8 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
   const [denied, setDenied] = useState(false)
   const inFlight = useRef(false)
   const retryAt = useRef(0)
-  const [isControl, setIsControl] = useState(false)
+  const [activeLease, setActiveLease] = useState<Lease | null>(null)
+  const isControl = !!activeLease
   const [rtt, setRtt] = useState<number | null>(null)
   const [notice, setNotice] = useState('正在连接控制通道')
   const connection = useRef<Connection | null>(null)
@@ -49,16 +50,23 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
   const send = useCallback((type: string, payload: Record<string, unknown> = {}) => {
     const current = lease.current
     if (!current || current.socket.readyState !== WebSocket.OPEN) return
+    // Do not queue stale movement ahead of button releases and heartbeats.
+    if ((type === 'mouse_move' || type === 'mouse_wheel') && current.socket.bufferedAmount >= 2048) return
     current.socket.send(JSON.stringify({
       version: 1, type, payload, seq: ++current.seq, lease_id: current.id,
       request_id: crypto.randomUUID(), sent_at: Date.now(),
     }))
   }, [])
 
+  // A queued pointer callback must never pick up a newly granted lease.
+  const sendInput = useCallback((type: string, payload?: Record<string, unknown>) => {
+    if (activeLease && activeLease === lease.current) send(type, payload)
+  }, [activeLease, send])
+
   const clear = useCallback(() => {
     attempt.current++
     lease.current = null
-    setIsControl(false)
+    setActiveLease(null)
     setRtt(null)
   }, [])
 
@@ -128,7 +136,7 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
           return
         }
         lease.current = { id: lease_id, seq: 0, socket: target.socket }
-        setIsControl(true)
+        setActiveLease(lease.current)
         setNotice('键鼠已连接')
         send('ping')
       } catch {
@@ -160,7 +168,20 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
           setNotice('控制通道已连接')
           return
         }
-        if (!lease.current || msg.lease_id !== lease.current.id) return
+        if (!lease.current || lease.current.socket !== socket) return
+        if (msg.type === 'input_error' && msg.error === 'rate_limited') {
+          if (msg.lease_id && msg.lease_id !== lease.current.id) return
+          // Older servers did not identify which event was rejected. A
+          // rejected key-up must not leave a key down until expiry.
+          if (msg.lease_revoked || !msg.input_type) {
+            pause()
+            setNotice('输入过快，已暂停键鼠')
+          } else {
+            setNotice('输入过快，部分操作未执行')
+          }
+          return
+        }
+        if (msg.lease_id !== lease.current.id) return
         if (msg.type === 'pong') setRtt(Math.max(0, Date.now() - msg.sent_at))
         if (msg.type === 'lease_expired' || ['lease_invalid', 'no_lease', 'hid_unavailable'].includes(msg.error)) {
           clear()
@@ -194,7 +215,7 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
       attempt.current++
       socket.close()
     }
-  }, [clear])
+  }, [clear, pause])
 
   useEffect(() => {
     let stopped = false
@@ -254,5 +275,5 @@ export function useControl(onSessionEnd: () => void, enabled: boolean) {
     return () => window.clearInterval(timer)
   }, [isControl, send])
 
-  return { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume, relinquish }
+  return { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send: sendInput, pause, resume, relinquish }
 }

@@ -11,9 +11,11 @@ use crate::capture::{CaptureBackend, CapturedFrame, JpegReader, MAX_JPEG_BYTES, 
 use crate::{AgentError, CaptureMetrics};
 use kvm_protocol::{Capability, DeviceState, VideoCapability, VideoMode};
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, Read},
-    os::unix::{fs::FileTypeExt, io::AsRawFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
+    os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     thread,
@@ -24,6 +26,31 @@ const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
 const MAX_MODES: usize = 128;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Both ends of the capture socket must agree on the exact mode.
+pub fn hardware_video_mode() -> io::Result<VideoMode> {
+    parse_hardware_video_mode(std::env::var_os("OHMYKVM_CAPTURE_FPS").as_deref())
+}
+
+fn parse_hardware_video_mode(fps: Option<&OsStr>) -> io::Result<VideoMode> {
+    let fps = match fps.unwrap_or(OsStr::new("10")).to_str() {
+        Some("10") => 10,
+        Some("20") => 20,
+        Some("30") => 30,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "OHMYKVM_CAPTURE_FPS must be 10, 20 or 30",
+            ));
+        }
+    };
+    Ok(VideoMode {
+        pixel_format: "MJPG".into(),
+        width: 1280,
+        height: 720,
+        fps,
+    })
+}
 
 #[derive(Clone, Debug)]
 pub struct V4l2Options {
@@ -220,6 +247,9 @@ impl Drop for V4l2Capture {
 }
 
 impl CaptureBackend for V4l2Capture {
+    fn frame_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.reader.as_ref().map(AsFd::as_fd)
+    }
     fn mode(&self) -> &VideoMode {
         &self.options.mode
     }
@@ -243,7 +273,7 @@ impl CaptureBackend for V4l2Capture {
         // A single poll can discard multiple malformed packets before
         // delivering the next image. The reader also counts terminal faults.
         let before = reader.metrics().dropped_frames;
-        let result = reader.poll_frame(now);
+        let result = reader.poll_pipe_frame(now);
         let dropped = reader.metrics().dropped_frames - before;
         self.metrics.dropped_frames = self.metrics.dropped_frames.saturating_add(dropped);
         match result {
@@ -711,6 +741,30 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
     }
+    #[test]
+    fn hardware_fps_defaults_to_ten_and_only_accepts_supported_rates() {
+        let default = parse_hardware_video_mode(None).unwrap();
+        assert_eq!(default.pixel_format, "MJPG");
+        assert_eq!(
+            (default.width, default.height, default.fps),
+            (1280, 720, 10)
+        );
+        for (value, fps) in [("10", 10), ("20", 20), ("30", 30)] {
+            let mode = parse_hardware_video_mode(Some(OsStr::new(value))).unwrap();
+            assert_eq!(
+                mode,
+                VideoMode {
+                    fps,
+                    ..default.clone()
+                }
+            );
+        }
+        for value in ["", "0", "15", "29.97", "60", "invalid"] {
+            let error = parse_hardware_video_mode(Some(OsStr::new(value))).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
     #[test]
     fn modes_follow_format_sections_and_reject_unrepresentable_values() {
         let output = format!(

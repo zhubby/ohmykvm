@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, Ref } from 'react'
 import { playMjpeg } from './mjpeg'
 
@@ -33,8 +33,65 @@ row(0x59, 'Numpad1 Numpad2 Numpad3 Numpad4 Numpad5 Numpad6 Numpad7 Numpad8 Numpa
 row(0x67, 'NumpadEqual F13 F14 F15 F16 F17 F18 F19 F20 F21 F22 F23 F24')
 row(0xe0, 'ControlLeft ShiftLeft AltLeft MetaLeft ControlRight ShiftRight AltRight MetaRight')
 
-function relative(value: number) {
-  return Math.max(-127, Math.min(127, Math.round(value)))
+// Send the leading movement immediately. Coalesce faster samples, retaining
+// at most four HID reports so a fast flick cannot create a long tail.
+function pointerInput(send: Props['send']) {
+  const interval = 8
+  const maxPending = 4 * 127
+  let x = 0, y = 0, next = 0
+  let timer: number | undefined
+  let pixels = 0, lastWheel = 0
+
+  function report() {
+    // Split large movements along their original direction.
+    const parts = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / 127)
+    const dx = Math.round(x / parts), dy = Math.round(y / parts)
+    x -= dx
+    y -= dy
+    next = performance.now() + interval
+    send('mouse_move', { dx, dy })
+  }
+  function schedule() {
+    timer = undefined
+    if (!x && !y) return
+    if (performance.now() >= next) report()
+    if (x || y) timer = window.setTimeout(schedule, Math.ceil(next - performance.now()))
+  }
+  function flush() {
+    window.clearTimeout(timer)
+    timer = undefined
+    while (x || y) report()
+  }
+  return {
+    move(dx: number, dy: number) {
+      x = Math.max(-maxPending, Math.min(maxPending, x + Math.round(dx)))
+      y = Math.max(-maxPending, Math.min(maxPending, y + Math.round(dy)))
+      if (timer === undefined) schedule()
+    },
+    wheel(event: WheelEvent) {
+      let units = event.deltaY
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+        const now = performance.now()
+        if (now - lastWheel > 200 || pixels * units < 0) pixels = 0
+        lastWheel = now
+        pixels += units
+        units = Math.trunc(pixels / 40)
+        pixels %= 40
+      } else {
+        pixels = 0
+      }
+      const delta = Math.max(-127, Math.min(127, Math.round(-units)))
+      if (!delta) return
+      flush()
+      send('mouse_wheel', { delta })
+    },
+    flush,
+    reset() {
+      window.clearTimeout(timer)
+      timer = undefined
+      x = y = next = pixels = 0
+    },
+  }
 }
 
 export default function VideoFrame({ ref, available, isControl, send, pause, resume, live, onFrame, onSessionEnd, onError }: Props) {
@@ -43,20 +100,22 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
   const [dark, setDark] = useState(false)
   const keys = useRef(new Set<number>())
   const buttons = useRef(new Set<number>())
+  const pointer = useMemo(() => pointerInput(send), [send])
   const active = isControl && live && available
   useImperativeHandle(ref, () => frame.current!, [])
 
   const clearInput = useCallback(() => {
+    pointer.reset()
     if (isControl && (keys.current.size || buttons.current.size)) send('release_all')
     keys.current.clear()
     buttons.current.clear()
-  }, [isControl, send])
+  }, [isControl, pointer, send])
 
   useEffect(() => {
     if (available) return playMjpeg(image.current!, onFrame, onSessionEnd, setDark, onError)
   }, [available, onFrame, onSessionEnd, onError])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = frame.current!
     if (!active) {
       clearInput()
@@ -69,29 +128,30 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
       // acquisition and exit events queued with pointerLockElement already null.
       if (document.pointerLockElement === null) {
         document.removeEventListener('pointerlockchange', lockChanged)
+        pointer.reset()
         pause()
       }
     }
     const mouseUp = (event: MouseEvent) => {
-      if (buttons.current.delete(event.button)) send('mouse_button', { button: event.button, down: false })
+      if (!buttons.current.delete(event.button)) return
+      pointer.flush()
+      send('mouse_button', { button: event.button, down: false })
     }
     const wheel = (event: WheelEvent) => {
       if (document.activeElement !== element || !event.deltaY) return
       event.preventDefault()
-      // Positive HID wheel values scroll up. Preserve small trackpad gestures.
-      const units = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 40 : 1
-      const delta = relative(-event.deltaY / units) || -Math.sign(event.deltaY)
-      send('mouse_wheel', { delta })
+      pointer.wheel(event)
     }
     document.addEventListener('pointerlockchange', lockChanged)
     window.addEventListener('mouseup', mouseUp, true)
     element.addEventListener('wheel', wheel, { passive: false })
     return () => {
+      clearInput()
       document.removeEventListener('pointerlockchange', lockChanged)
       window.removeEventListener('mouseup', mouseUp, true)
       element.removeEventListener('wheel', wheel)
     }
-  }, [active, clearInput, send, pause])
+  }, [active, clearInput, pointer, send, pause])
 
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!active || document.activeElement !== frame.current) return
@@ -100,9 +160,11 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
     event.preventDefault()
     if (event.type === 'keydown') {
       if (event.repeat || keys.current.has(usage)) return
+      pointer.flush()
       keys.current.add(usage)
       send('key_down', { usage })
     } else if (keys.current.delete(usage)) {
+      pointer.flush()
       send('key_up', { usage })
     }
   }
@@ -125,14 +187,13 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
         event.preventDefault()
         event.currentTarget.focus({ preventScroll: true })
         if (buttons.current.has(event.button)) return
+        pointer.flush()
         buttons.current.add(event.button)
         send('mouse_button', { button: event.button, down: true })
       }}
       onMouseMove={event => {
         if (!active || document.activeElement !== frame.current) return
-        const dx = relative(event.movementX)
-        const dy = relative(event.movementY)
-        if (dx || dy) send('mouse_move', { dx, dy })
+        pointer.move(event.movementX, event.movementY)
       }}
       onContextMenu={event => { if (active) event.preventDefault() }}
       onAuxClick={event => { if (active) event.preventDefault() }}

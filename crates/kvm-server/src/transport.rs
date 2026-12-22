@@ -8,18 +8,24 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::time::Sleep;
 
 #[derive(Clone, Copy)]
 pub struct WriteTimeoutAcceptor(pub Duration);
 
-impl<I, S> Accept<I, S> for WriteTimeoutAcceptor {
-    type Stream = WriteTimeout<I>;
+impl<S> Accept<TcpStream, S> for WriteTimeoutAcceptor {
+    type Stream = WriteTimeout<TcpStream>;
     type Service = S;
     type Future = Ready<io::Result<(Self::Stream, S)>>;
 
-    fn accept(&self, stream: I, service: S) -> Self::Future {
-        ready(Ok((WriteTimeout::new(stream, self.0), service)))
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        // Send small control acknowledgements immediately, including under TLS.
+        ready(
+            stream
+                .set_nodelay(true)
+                .map(|()| (WriteTimeout::new(stream, self.0), service)),
+        )
     }
 }
 

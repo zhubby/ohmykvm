@@ -96,11 +96,12 @@ async function decodeFrame(image: HTMLImageElement, signal: AbortSignal, useBitm
 
 async function* videoFrames(signal: AbortSignal) {
   let last = -1
+  let canWait = false
   while (!signal.aborted) {
     const start = performance.now()
-    const response = await fetch('/video/stream.mjpeg', {
-      cache: 'no-store', signal, headers: { Accept: 'image/jpeg, multipart/x-mixed-replace' },
-    })
+    const headers = new Headers({ Accept: 'image/jpeg, multipart/x-mixed-replace' })
+    if (canWait) headers.set('X-After-Frame-Seq', String(last))
+    const response = await fetch('/video/stream.mjpeg', { cache: 'no-store', signal, headers })
     if (response.status === 401) throw new SessionEnded()
     if (response.status === 429) throw new VideoError('视频连接数已满')
     if (response.status === 503) throw new VideoError('采集画面暂不可用')
@@ -120,12 +121,16 @@ async function* videoFrames(signal: AbortSignal) {
     }
     const jpeg = await response.blob()
     if (jpeg.size !== length) throw new VideoError('视频帧不完整')
+    canWait = response.headers.get('X-Frame-Wait') === '1'
     // Backpressure extends all the way to the browser. Ask for the latest
     // capture only after decoding this one. Duplicates never reset the watchdog.
     if (sequence > last) {
       last = sequence
       yield { sequence, jpeg }
+      if (canWait) continue
     }
+    // Older servers and proxies that strip the request header may return
+    // the same frame immediately. Keep those requests bounded to 10 Hz.
     const wait = 100 - (performance.now() - start)
     if (wait > 0) await new Promise(resolve => window.setTimeout(resolve, wait))
   }

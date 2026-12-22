@@ -24,6 +24,72 @@ fn assert_released(control: &Control) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn motion_bursts_cannot_starve_keys_buttons_releases_or_heartbeat() {
+    let mut c = Control::default();
+    let session = c.login(None);
+    let (owner, _) = c.connect(session).unwrap();
+    let lease = c.acquire(session, owner).unwrap();
+    let motion = |seq| message(lease, seq, "mouse_move", json!({"dx":1,"dy":0}));
+    for seq in 1..=48 {
+        assert_eq!(c.input(owner, &motion(seq))["type"], "input_ack");
+    }
+    let limited = c.input(owner, &motion(49));
+    assert_eq!(
+        limited,
+        json!({
+            "type":"input_error", "error":"rate_limited", "input_type":"mouse_move",
+            "seq":49, "request_id":"test", "lease_id":lease
+        })
+    );
+    assert_eq!(c.status().0["reports"], 48);
+    assert_eq!(c.input(owner, &motion(49))["error"], "sequence_rejected");
+    for (seq, kind, payload) in [
+        (50, "key_down", json!({"usage":4})),
+        (51, "mouse_button", json!({"button":0,"down":true})),
+        (52, "mouse_wheel", json!({"delta":1})),
+        (53, "key_up", json!({"usage":4})),
+        (54, "mouse_button", json!({"button":0,"down":false})),
+        (55, "release_all", json!({})),
+    ] {
+        assert_eq!(
+            c.input(owner, &message(lease, seq, kind, payload))["type"],
+            "input_ack"
+        );
+    }
+    assert_eq!(
+        c.input(owner, &message(lease, 56, "ping", json!({})))["type"],
+        "pong"
+    );
+    advance(Duration::from_millis(8)).await;
+    assert_eq!(c.input(owner, &motion(57))["type"], "input_ack");
+    assert_eq!(c.input(owner, &motion(58))["error"], "rate_limited");
+}
+
+#[tokio::test(start_paused = true)]
+async fn overloaded_releases_clear_held_inputs_and_revoke_only_the_sender() {
+    let mut c = Control::default();
+    let session = c.login(None);
+    let (owner, _) = c.connect(session).unwrap();
+    let (other, _) = c.connect(session).unwrap();
+    let lease = c.acquire(session, owner).unwrap();
+    hold(&mut c, owner, lease);
+    let lift = |seq| message(lease, seq, "key_up", json!({"usage":5}));
+    for seq in 3..=62 {
+        assert_eq!(c.input(owner, &lift(seq))["type"], "input_ack");
+    }
+    assert_eq!(c.input(other, &lift(63))["error"], "lease_invalid");
+    assert_eq!(c.status().0["keys_down"], 1);
+    let error = c.input(owner, &lift(63));
+    assert_eq!(error["error"], "rate_limited");
+    assert_eq!(error["lease_revoked"], true);
+    assert_released(&c);
+    let next = c.acquire(session, other).unwrap();
+    hold(&mut c, other, next);
+    assert_eq!(c.input(owner, &lift(64))["error"], "lease_invalid");
+    assert_eq!(c.status().0["buttons_down"], 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_the_connected_owner_can_control_or_release() {
     let mut c = Control::default();
     let a = c.login(None);

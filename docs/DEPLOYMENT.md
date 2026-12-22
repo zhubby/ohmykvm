@@ -109,7 +109,14 @@ OHMYKVM_DEVICE_MODE=hardware
 OHMYKVM_CAPTURE_SOCKET=/run/ohmykvm-capture/video.sock
 OHMYKVM_V4L2_CTL=/usr/bin/v4l2-ctl
 OHMYKVM_CAPTURE_DEVICE=/dev/v4l/by-id/REPLACE_WITH_VERIFIED_DEVICE
+OHMYKVM_CAPTURE_FPS=10
 ```
+
+硬件模式固定使用 MJPG 1280 × 720。先用 `v4l2-ctl -d <设备路径> --list-formats-ext` 确认采集卡支持的帧率。
+`OHMYKVM_CAPTURE_FPS` 可选 `10`（默认）、`20` 或 `30`。主服务与采集代理必须配置相同的值。
+修改共享环境文件后执行 `systemctl restart ohmykvm-capture-agent.service ohmykvm.service`，
+再用 `v4l2-ctl -d <设备路径> --get-parm` 和控制台核对模式。
+高帧率会增加带宽和处理器负载。远程连接拥塞时可降低帧率。模拟器设置不受影响。
 
 采集服务以 `ohmykvm` 用户、`video` 附加组运行，创建 `0700` 的 `/run/ohmykvm-capture`，
 socket 权限为 `0600`。控制面使用相同服务账号访问 socket，不加入 `video` 或 `input` 组。
@@ -288,7 +295,8 @@ cargo test -p kvm-server --locked read_only_
 
 硬件模式下，控制台向 `GET /video/stream.mjpeg` 发送
 `Accept: image/jpeg, multipart/x-mixed-replace`，每次返回一张带 `X-Frame-Seq` 和
-`Content-Length` 的最新 JPEG。浏览器解码后再请求下一帧，慢速链路会跳过中间帧。
+`Content-Length` 的最新 JPEG。收到 `X-Frame-Wait: 1` 后，浏览器解码完即携带
+`X-After-Frame-Seq` 请求下一帧。服务端遇到相同帧号时最多等待 500 毫秒，慢速链路会跳过中间帧。
 画面下方是浏览器解码的帧号，侧栏是服务端采集帧号。代理需保留上述请求头和响应头。
 未优先请求 JPEG 的客户端和模拟器继续使用 MJPEG，`video.viewers` 只统计持续订阅的连接。
 首帧超过 10 秒或后续超过 4 秒没有解码新帧时，控制台清除画面并自动重连。

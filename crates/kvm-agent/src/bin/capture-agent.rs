@@ -2,9 +2,8 @@
 use kvm_agent::{
     capture::MAX_JPEG_BYTES,
     capture_transport::CaptureRuntime,
-    v4l2::{V4l2Capture, V4l2Options},
+    v4l2::{V4l2Capture, V4l2Options, hardware_video_mode},
 };
-use kvm_protocol::VideoMode;
 use std::{
     env, io,
     path::PathBuf,
@@ -34,12 +33,7 @@ fn run() -> io::Result<()> {
     let options = V4l2Options {
         executable: required_path("OHMYKVM_V4L2_CTL")?,
         stable_device: required_path("OHMYKVM_CAPTURE_DEVICE")?,
-        mode: VideoMode {
-            pixel_format: "MJPG".into(),
-            width: 1280,
-            height: 720,
-            fps: 10,
-        },
+        mode: hardware_video_mode()?,
         max_frame_bytes: MAX_JPEG_BYTES,
         frame_timeout: Duration::from_secs(2),
         command_timeout: Duration::from_secs(2),

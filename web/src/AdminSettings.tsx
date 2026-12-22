@@ -46,8 +46,8 @@ function Roles({ value, onChange }: { value: Role; onChange: (role: Role) => voi
   </Select>
 }
 
-export default function AdminSettings({ onClose, onSessionEnd }: {
-  onClose: () => void; onSessionEnd: () => void
+export default function AdminSettings({ activeFps, onClose, onSessionEnd }: {
+  activeFps?: number; onClose: () => void; onSessionEnd: () => void
 }) {
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -206,7 +206,7 @@ export default function AdminSettings({ onClose, onSessionEnd }: {
                 disabled={pending} onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
               <small className="font-mono text-[11px] font-normal text-[#90a7b4]">{minimum}–{maximum}</small>
             </Label>)}</div>
-            <p className="my-6 rounded-md border border-[#354852] bg-[#080f14] px-3 py-3 font-mono text-xs leading-6 text-[#b6cad4]">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {configuration.video_mode.fps} FPS</p>
+            <p className="my-6 rounded-md border border-[#354852] bg-[#080f14] px-3 py-3 font-mono text-xs leading-6 text-[#b6cad4]">固定视频模式 {configuration.video_mode.pixel_format} · {configuration.video_mode.width} × {configuration.video_mode.height} · {activeFps ?? '—'} FPS</p>
             <Button type="submit" disabled={pending}><Save size={15} aria-hidden="true" />保存设置</Button>
           </form> : !configError && <p className="text-sm text-[#a8bdc8]" role="status">正在读取设置</p>}
           {configError && <p className="mt-4 rounded-md border border-[#ff8a80]/40 bg-[#351c22] p-3 text-sm leading-6 text-[#ffb1aa]" role="alert">{configError}</p>}

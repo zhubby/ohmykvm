@@ -7,7 +7,7 @@ const configuration = () => ({
   max_video_viewers: 8, max_control_connections: 16,
 })
 
-async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
+async function mockConsole(page: Page, role = 'admin', meStatus = 200, hardwareFps?: number) {
   const control = { grants: 0, releases: 0, polls: 0, messages: [] as string[] }
   await page.context().addCookies([{ name: 'ohmykvm_csrf', value: 'admin-test-csrf', domain: '127.0.0.1', path: '/' }])
   await page.route('**/api/v1/auth/status', route => route.fulfill({ json: { dev_mode: false, initialized: true } }))
@@ -15,7 +15,8 @@ async function mockConsole(page: Page, role = 'admin', meStatus = 200) {
   await page.route('**/api/v1/status', route => {
     control.polls++
     return route.fulfill({ json: {
-      mode: 'simulator', video: { seq: 1, width: 1280, height: 720, fps: 10, viewers: 1 },
+      mode: hardwareFps ? 'hardware' : 'simulator',
+      video: { seq: 1, width: 1280, height: 720, fps: hardwareFps ?? 10, viewers: 1 },
       hid: { keys_down: 0, buttons_down: 0, reports: 0 },
       lease: { active: control.grants > control.releases, ttl_ms: 2500 },
     } })
@@ -226,8 +227,8 @@ test('退出指针锁暂停自动控制，点击画面恢复时不转发该次�
   expect(control.messages.some(message => JSON.parse(message).type === 'mouse_button')).toBe(false)
 })
 
-test('配置范围验证、冲突载入与重试保存显示重启要求', async ({ page }) => {
-  await mockConsole(page)
+test('显示硬件帧率，设置冲突重试后保留数据库视频模式并提示重启', async ({ page }) => {
+  await mockConsole(page, 'admin', 200, 30)
   let current = configuration()
   let saves = 0
   const sent: ReturnType<typeof configuration>[] = []
@@ -247,6 +248,7 @@ test('配置范围验证、冲突载入与重试保存显示重启要求', async
     return route.fulfill({ json: { configuration: current, active_revision: 1, restart_required: current.revision > 1 } })
   })
   await openSettings(page)
+  await expect(page.getByText('固定视频模式 MJPG · 1280 × 720 · 30 FPS')).toBeVisible()
   const lifetime = page.getByLabel('会话有效期（秒）')
   await lifetime.fill('299')
   await page.getByRole('button', { name: '保存设置', exact: true }).click()

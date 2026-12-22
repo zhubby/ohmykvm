@@ -31,11 +31,102 @@ async function expectInput(page: Page, active: boolean, keys: number, buttons: n
   })
 }
 
+// The simulator's login budget is shared. Exercise the first session before
+// handing it to the next owner, keeping the same WebSocket throughout.
+async function checkInputBursts(page: Page) {
+  const frames: { seq: number; type: string; payload: Record<string, number | boolean> }[] = []
+  const accepted: number[] = []
+  const errors: string[] = []
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/api/v1/control/ws') return
+    socket.on('framesent', ({ payload }) => {
+      const message = JSON.parse(payload.toString())
+      if (message.type !== 'ping') frames.push(message)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const message = JSON.parse(payload.toString())
+      if (message.type === 'input_ack') accepted.push(message.seq)
+      if (message.type === 'input_error') errors.push(message.error)
+    })
+  })
+  await openConsole(page)
+  await expect(owner(page)).toBeVisible()
+  const frame = page.locator('.video-frame')
+  await frame.focus()
+  await frame.evaluate(element => {
+    const move = (movementX: number, movementY: number) => {
+      for (let i = 0; i < 40; i++) {
+        element.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementX, movementY }))
+      }
+    }
+    const key = (type: string) => element.dispatchEvent(new KeyboardEvent(type, { bubbles: true, code: 'KeyA' }))
+    move(1, -1)
+    element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    move(2, 1)
+    key('keydown')
+    move(-1, 2)
+    key('keyup')
+    move(1, 0)
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }))
+  })
+  await expect.poll(() => frames.at(-1)?.payload.down).toBe(false)
+  await expect.poll(() => accepted).toEqual(frames.map(frame => frame.seq))
+  expect(errors).toEqual([])
+  expect(frames.length).toBeLessThan(25)
+  // Packet boundaries can vary. Check the pointer position at each action.
+  let x = 0
+  let y = 0
+  const actions = []
+  for (const { type, payload } of frames) {
+    if (type === 'mouse_move') {
+      x += Number(payload.dx)
+      y += Number(payload.dy)
+    } else {
+      actions.push([type, payload, x, y])
+    }
+  }
+  expect(actions).toEqual([
+    ['mouse_button', { button: 0, down: true }, 40, -40],
+    ['key_down', { usage: 4 }, 120, 0],
+    ['key_up', { usage: 4 }, 80, 80],
+    ['mouse_button', { button: 0, down: false }, 120, 80],
+  ])
+  // A fast flick spans multiple HID reports and must finish without a click.
+  const flick = frames.length
+  await frame.evaluate(element => {
+    for (let i = 0; i < 8; i++) element.dispatchEvent(new WheelEvent('wheel', { deltaY: 5 }))
+    element.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementX: 256 }))
+  })
+  await expect.poll(() => frames.slice(flick).filter(frame => frame.type === 'mouse_move')
+    .reduce((dx, frame) => dx + Number(frame.payload.dx), 0)).toBe(256)
+  expect(frames.slice(flick).filter(frame => frame.type === 'mouse_wheel').map(frame => frame.payload))
+    .toEqual([{ delta: -1 }])
+  // Refocus immediately so the focus guard alone cannot hide a stale timer.
+  const start = frames.length
+  await frame.evaluate((element: HTMLElement) => {
+    const key = (type: string, code: string) => element.dispatchEvent(new KeyboardEvent(type, { bubbles: true, code }))
+    key('keydown', 'KeyB')
+    for (let i = 0; i < 40; i++) element.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementY: 1 }))
+    element.blur()
+    element.focus()
+    key('keydown', 'KeyC')
+    key('keyup', 'KeyC')
+  })
+  await expect.poll(() => frames.at(-1)?.type).toBe('key_up')
+  await expect.poll(() => accepted).toEqual(frames.map(frame => frame.seq))
+  expect(errors).toEqual([])
+  const afterBlur = frames.slice(start)
+  expect(afterBlur[0].type).toBe('key_down')
+  expect(afterBlur.slice(-3).map(frame => frame.type)).toEqual(['release_all', 'key_down', 'key_up'])
+  expect(afterBlur.filter(frame => frame.type === 'mouse_move')
+    .reduce((dy, frame) => dy + Number(frame.payload.dy), 0)).toBeLessThan(40)
+  await expectInput(page, true, 0, 0)
+}
+
 test('前台会话自动接管，失焦释放键鼠并让等待中的会话接管', async ({ page, browser, baseURL }) => {
   const other = await browser.newPage({ baseURL })
   try {
-    await openConsole(page)
-    await expect(owner(page)).toBeVisible()
+    await test.step('合并高频相对位移，保持拖放和按键顺序并累计触控板滚动', () => checkInputBursts(page))
     await expect(lock(page)).toBeEnabled()
     let requests = 0
     other.on('request', request => {

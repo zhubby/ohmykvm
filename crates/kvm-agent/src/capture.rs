@@ -11,9 +11,11 @@ use std::{
 };
 
 pub const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
-// The capture worker polls every 5 ms. A 16 KiB read capped throughput at
-// 3.125 MiB/s, below the ~3.7 MiB/s seen at 720p10 on the Radxa USB capture.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
+// Limit each nonblocking drain to one frame or 1 MiB of input, even if the
+// producer keeps sending malformed packets or the pipe only gives short reads.
+#[cfg(any(unix, test))]
+const PIPE_READ_BUDGET: usize = 16;
 const V4L2_HEADER_BYTES: usize = 8;
 const MAX_DEVICE_NAME_BYTES: u64 = 4096;
 
@@ -24,6 +26,12 @@ pub struct CapturedFrame {
 }
 
 pub trait CaptureBackend {
+    /// Wake the capture worker when more bytes arrive. Other backends keep
+    /// the periodic poll used for deadlines and device recovery.
+    #[cfg(unix)]
+    fn frame_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
     fn mode(&self) -> &VideoMode;
     fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError>;
     fn metrics(&self) -> &CaptureMetrics;
@@ -212,26 +220,22 @@ impl<R: Read> JpegReader<R> {
             captured_at: now,
         }))
     }
-}
 
-impl<R: Read> CaptureBackend for JpegReader<R> {
-    fn mode(&self) -> &VideoMode {
-        &self.mode
+    /// Only for the nonblocking, length-prefixed v4l2-ctl stream.
+    #[cfg(any(unix, test))]
+    pub(crate) fn poll_pipe_frame(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<CapturedFrame>, AgentError> {
+        debug_assert!(self.v4l2_headers);
+        self.poll_with_budget(now, PIPE_READ_BUDGET)
     }
-    fn metrics(&self) -> &CaptureMetrics {
-        &self.metrics
-    }
-    fn capability(&self) -> Capability<VideoCapability> {
-        if self.state == DeviceState::Available {
-            Capability::available(VideoCapability {
-                transport: "jpeg_reader".into(),
-                modes: vec![self.mode.clone()],
-            })
-        } else {
-            Capability::unavailable(self.state, self.reason.as_deref().unwrap_or("unknown"))
-        }
-    }
-    fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
+
+    fn poll_with_budget(
+        &mut self,
+        now: Instant,
+        reads: usize,
+    ) -> Result<Option<CapturedFrame>, AgentError> {
         if !self.online {
             return Err(AgentError::Offline);
         }
@@ -257,40 +261,73 @@ impl<R: Read> CaptureBackend for JpegReader<R> {
             } else {
                 0
             };
-        let capacity = bytes.len().min(limit - self.buffer.len());
-        if capacity == 0 {
-            return Err(self.fail("frame_too_large", false));
-        }
-        match self.reader.read(&mut bytes[..capacity]) {
-            Ok(0) => {
-                let truncated = !self.buffer.is_empty();
-                Err(self.fail(
-                    if truncated {
-                        "truncated_jpeg"
-                    } else {
-                        "capture_offline"
-                    },
-                    !truncated,
-                ))
+        for _ in 0..reads {
+            let capacity = bytes.len().min(limit - self.buffer.len());
+            if capacity == 0 {
+                return Err(self.fail("frame_too_large", false));
             }
-            Ok(count) => {
-                self.buffer.extend_from_slice(&bytes[..count]);
-                let frame = self.take_frame(now)?;
-                if frame.is_none() && self.buffer.len() == limit {
-                    return Err(self.fail("frame_too_large", false));
+            match self.reader.read(&mut bytes[..capacity]) {
+                Ok(0) => {
+                    let truncated = !self.buffer.is_empty();
+                    return Err(self.fail(
+                        if truncated {
+                            "truncated_jpeg"
+                        } else {
+                            "capture_offline"
+                        },
+                        !truncated,
+                    ));
                 }
-                Ok(frame)
+                Ok(count) => {
+                    self.buffer.extend_from_slice(&bytes[..count]);
+                    if let Some(frame) = self.take_frame(now)? {
+                        return Ok(Some(frame));
+                    }
+                    if self.buffer.len() == limit {
+                        return Err(self.fail("frame_too_large", false));
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(_) => return Err(self.fail("capture_read_failed", true)),
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(_) => Err(self.fail("capture_read_failed", true)),
         }
+        Ok(None)
+    }
+}
+
+#[cfg(unix)]
+impl<R: std::os::fd::AsFd> std::os::fd::AsFd for JpegReader<R> {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.reader.as_fd()
+    }
+}
+
+impl<R: Read> CaptureBackend for JpegReader<R> {
+    fn mode(&self) -> &VideoMode {
+        &self.mode
+    }
+    fn metrics(&self) -> &CaptureMetrics {
+        &self.metrics
+    }
+    fn capability(&self) -> Capability<VideoCapability> {
+        if self.state == DeviceState::Available {
+            Capability::available(VideoCapability {
+                transport: "jpeg_reader".into(),
+                modes: vec![self.mode.clone()],
+            })
+        } else {
+            Capability::unavailable(self.state, self.reason.as_deref().unwrap_or("unknown"))
+        }
+    }
+    fn poll_frame(&mut self, now: Instant) -> Result<Option<CapturedFrame>, AgentError> {
+        self.poll_with_budget(now, 1)
     }
 }
 
@@ -571,6 +608,74 @@ mod tests {
         }
         assert_eq!(capture.poll_frame(now).unwrap().unwrap().jpeg, frame);
         assert_eq!(capture.metrics().dropped_frames, 0);
+    }
+
+    #[test]
+    fn pipe_drains_a_large_ready_frame_in_one_poll_and_keeps_the_next_frame() {
+        let now = Instant::now();
+        let mut large = jpeg();
+        large.truncate(large.len() - 2);
+        large.resize(390_000, 1);
+        large.extend_from_slice(&[0xff, 0xd9]);
+        let stream = [v4l2_packet(&large), v4l2_packet(&jpeg())].concat();
+        let mut capture = JpegReader::new(
+            Cursor::new(stream),
+            mode(),
+            &[mode()],
+            MAX_JPEG_BYTES,
+            Duration::from_secs(2),
+            now,
+        )
+        .unwrap()
+        .with_v4l2_headers();
+        assert_eq!(capture.poll_pipe_frame(now).unwrap().unwrap().jpeg, large);
+        assert_eq!(capture.metrics().frames, 1);
+        let next = capture.poll_pipe_frame(now).unwrap().unwrap();
+        assert_eq!(next.sequence, 2);
+        assert_eq!(next.jpeg, jpeg());
+        assert_eq!(
+            capture.poll_pipe_frame(now).err(),
+            Some(AgentError::Offline)
+        );
+    }
+
+    #[test]
+    fn pipe_stops_on_would_block_and_limits_continuous_bad_packets() {
+        struct Pipe {
+            reads: usize,
+            waiting: bool,
+        }
+        impl Read for Pipe {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                if self.waiting {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let bad = v4l2_packet(b"bad");
+                bytes[..bad.len()].copy_from_slice(&bad);
+                Ok(bad.len())
+            }
+        }
+        let now = Instant::now();
+        let mut capture = reader(
+            Pipe {
+                reads: 0,
+                waiting: true,
+            },
+            now,
+        )
+        .with_v4l2_headers();
+        assert!(capture.poll_pipe_frame(now).unwrap().is_none());
+        assert_eq!(capture.reader.reads, 1);
+        capture.reader.waiting = false;
+        assert!(capture.poll_pipe_frame(now).unwrap().is_none());
+        assert_eq!(capture.reader.reads, 1 + PIPE_READ_BUDGET);
+        assert_eq!(capture.metrics().dropped_frames, PIPE_READ_BUDGET as u64);
+        assert_eq!(
+            capture.poll_pipe_frame(now + Duration::from_secs(1)).err(),
+            Some(AgentError::Fault("frame_timeout".into()))
+        );
+        assert_eq!(capture.reader.reads, 1 + PIPE_READ_BUDGET);
     }
 
     #[test]

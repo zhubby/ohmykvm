@@ -1,6 +1,7 @@
 //! The simulator's reports, lease and connection registry change atomically.
 //! Hardware calls use bounded local IPC. Call mutating operations from a blocking worker.
 use crate::hid::Hid;
+use kvm_security::RateLimiter;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Duration};
@@ -36,6 +37,43 @@ struct Session {
 struct Connection {
     session: Uuid,
     expired: watch::Sender<Option<Uuid>>,
+    started: Instant,
+    motion: RateLimiter,
+    actions: RateLimiter,
+}
+
+impl Connection {
+    fn new(session: Uuid, expired: watch::Sender<Option<Uuid>>) -> Self {
+        let limit = |burst, rate| {
+            RateLimiter::new(std::num::NonZeroU32::new(burst).unwrap(), rate)
+                .expect("valid input rate limit")
+        };
+        Self {
+            session,
+            expired,
+            started: Instant::now(),
+            motion: limit(48, 150.0),
+            actions: limit(60, 60.0),
+        }
+    }
+
+    fn allow(&mut self, event: &Input<'_>) -> bool {
+        // Use a fixed set of buckets. Pointer motion must never spend the
+        // tokens needed for a key transition, a release or a heartbeat.
+        let now = self.started.elapsed();
+        let bucket = match event.kind {
+            "mouse_move" => return self.motion.allow("motion", now),
+            "mouse_wheel" => "wheel",
+            "key_down" => "press",
+            "mouse_button" if event.payload["down"] == true => "press",
+            "key_up" => "lift",
+            "mouse_button" if event.payload["down"] == false => "lift",
+            "release_all" => "release",
+            "ping" => "heartbeat",
+            _ => "invalid",
+        };
+        self.actions.allow(bucket, now)
+    }
 }
 
 struct Lease {
@@ -179,7 +217,8 @@ impl Control {
         self.session(session)?;
         let id = Uuid::new_v4();
         let (expired, receiver) = watch::channel(None);
-        self.connections.insert(id, Connection { session, expired });
+        self.connections
+            .insert(id, Connection::new(session, expired));
         Some((id, receiver))
     }
 
@@ -323,6 +362,23 @@ impl Control {
             return reject("sequence_rejected");
         }
         lease.last_seq = event.seq;
+        let connection = self
+            .connections
+            .get_mut(&owner)
+            .expect("connected lease owner");
+        if !connection.allow(&event) {
+            let mut error = reject("rate_limited");
+            error["input_type"] = json!(event.kind);
+            // A dropped release could strand a held key until the idle limit.
+            // Fail closed after checking the lease, owner and sequence above.
+            if matches!(event.kind, "key_up" | "release_all")
+                || (event.kind == "mouse_button" && event.payload["down"] == false)
+            {
+                self.release();
+                error["lease_revoked"] = json!(true);
+            }
+            return error;
+        }
         if event.kind == "ping" {
             if !event.payload.as_object().is_some_and(|p| p.is_empty()) {
                 return reject("invalid_payload");

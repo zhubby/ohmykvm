@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 const HEADER_LIMIT: usize = 4096;
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
 const PACKET_TIMEOUT: Duration = Duration::from_secs(1);
@@ -241,7 +242,12 @@ impl CaptureRuntime {
                             }
                         }
                     }
-                    thread::sleep(Duration::from_millis(5));
+                    wait_for_activity(
+                        &listener,
+                        backend.as_ref().and_then(CaptureBackend::frame_fd),
+                        client.as_ref(),
+                        !pending.is_empty(),
+                    )?;
                 }
                 Ok(())
             })?;
@@ -264,6 +270,49 @@ impl CaptureRuntime {
                 .map_err(|_| io::Error::other("capture worker panicked"))?
         })
     }
+}
+
+/// A frame can span several pipe refills and socket writes. Wake as soon as
+/// either can progress, keeping the periodic tick for timeouts and retries.
+fn wait_for_activity(
+    listener: &UnixListener,
+    source: Option<BorrowedFd<'_>>,
+    client: Option<&UnixStream>,
+    pending: bool,
+) -> io::Result<bool> {
+    let mut fds = [
+        libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: source.map_or(-1, |fd| fd.as_raw_fd()),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: client.map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN | if pending { libc::POLLOUT } else { 0 },
+            revents: 0,
+        },
+    ];
+    // SAFETY: the descriptors are borrowed through poll. Missing descriptors
+    // have fd -1 and are ignored.
+    let ready = unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as libc::nfds_t,
+            POLL_INTERVAL.as_millis() as i32,
+        )
+    };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(ready > 0)
 }
 
 struct BackendFactory<B> {
@@ -874,6 +923,21 @@ mod tests {
                 captured_at: now,
             }))
         }
+    }
+
+    #[test]
+    fn capture_wakes_on_pipe_input_and_only_watches_writes_for_pending_packets() {
+        use std::os::fd::AsFd;
+
+        let directory = Directory::new();
+        let listener = directory.listen();
+        let (mut source, mut producer) = UnixStream::pair().unwrap();
+        let (client, _peer) = UnixStream::pair().unwrap();
+        assert!(!wait_for_activity(&listener, Some(source.as_fd()), Some(&client), false).unwrap());
+        producer.write_all(&[1]).unwrap();
+        assert!(wait_for_activity(&listener, Some(source.as_fd()), Some(&client), false).unwrap());
+        source.read_exact(&mut [0]).unwrap();
+        assert!(wait_for_activity(&listener, Some(source.as_fd()), Some(&client), true).unwrap());
     }
 
     #[test]
