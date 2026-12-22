@@ -226,6 +226,7 @@ function AuthForm({ initialized, onSuccess, onInitialized }: {
 function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: () => void }) {
   const { status, mode, statusFailed, online, pending, isControl, notice, rtt, send, claim, relinquish } = useControl(onSessionEnd)
   const [sequence, setSequence] = useState<number | null>(null)
+  const [videoError, setVideoError] = useState('')
   const [locked, setLocked] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [displayError, setDisplayError] = useState('')
@@ -335,12 +336,15 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
           </div>
           <div className="video-stage">
             <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
-              send={send} relinquish={relinquish} onFrame={setSequence} onSessionEnd={onSessionEnd} />
-            {!live && <div className="video-connecting"><Radio size={24} /><span>{videoAvailable ? '正在连接视频流…' : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}</span></div>}
+              send={send} relinquish={relinquish} onFrame={setSequence} onSessionEnd={onSessionEnd} onError={setVideoError} />
+            {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
+              {videoAvailable ? videoError || '正在连接视频流…'
+                : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
+            </span></div>}
           </div>
           <div className="stream-bar">
             <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
-            <span>MJPEG</span>
+            <span>{hardware ? 'JPEG' : 'MJPEG'}</span>
             {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS <small>设定</small></span></>}
             <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
           </div>
@@ -383,7 +387,9 @@ function Console({ onSessionEnd, logout }: { onSessionEnd: () => void; logout: (
               </dl>
               <dl className="telemetry-rows">
                 <div><dt>HID 报告总数</dt><dd>{status?.hid.reports ?? '—'}</dd></div>
-                <div><dt>视频连接数</dt><dd>{video?.viewers ?? '—'}</dd></div>
+                {hardware
+                  ? <div><dt>采集帧号</dt><dd>{video?.seq ?? '—'}</dd></div>
+                  : <div><dt>视频连接数</dt><dd>{video?.viewers ?? '—'}</dd></div>}
                 <div><dt>心跳往返时间</dt><dd>{rtt === null ? '—' : <>{rtt}<small> ms</small></>}</dd></div>
               </dl>
             </CardContent>

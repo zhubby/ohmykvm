@@ -18,6 +18,36 @@ impl Drop for ViewerSlot {
     }
 }
 
+// A finite JPEG still occupies a slot until the response is consumed, dropped,
+// revoked or timed out, even when the transport never polls the body.
+pub fn jpeg(
+    bytes: Bytes,
+    mut ended: watch::Receiver<()>,
+    slot: OwnedSemaphorePermit,
+    write_timeout: Duration,
+) -> Body {
+    let slot = Arc::new(Mutex::new(Some(slot)));
+    let body_slot = ViewerSlot(slot.clone());
+    let (finished, dropped) = tokio::sync::oneshot::channel::<()>();
+    let body_ended = ended.clone();
+    tokio::spawn(async move {
+        let _slot = ViewerSlot(slot);
+        tokio::select! {
+            _ = ended.changed() => (),
+            _ = dropped => (),
+            _ = tokio::time::sleep(write_timeout) => (),
+        }
+    });
+    Body::from_stream(async_stream::stream! {
+        let _slot = body_slot;
+        if finished.is_closed() || !matches!(body_ended.has_changed(), Ok(false)) {
+            yield Err(io::Error::new(io::ErrorKind::Interrupted, "frame cancelled"));
+        } else {
+            yield Ok(bytes);
+        }
+    })
+}
+
 pub fn mjpeg(
     mut frames: watch::Receiver<Frame>,
     mut ended: watch::Receiver<()>,
@@ -96,6 +126,29 @@ mod tests {
         Frame {
             seq,
             jpeg: Bytes::from_static(b"jpeg"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_or_revoked_single_frame_is_not_delivered() {
+        let slots = Arc::new(Semaphore::new(1));
+        for revoke in [true, false] {
+            let (end, ended) = watch::channel(());
+            let body = jpeg(
+                frame(1).jpeg,
+                ended,
+                slots.clone().try_acquire_owned().unwrap(),
+                Duration::from_secs(1),
+            );
+            tokio::task::yield_now().await;
+            if revoke {
+                drop(end);
+            } else {
+                tokio::time::advance(Duration::from_secs(2)).await;
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(slots.available_permits(), 1);
+            assert!(body.collect().await.is_err());
         }
     }
 

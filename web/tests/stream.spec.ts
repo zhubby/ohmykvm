@@ -130,3 +130,101 @@ test('慢首帧后冻结与 EOF 均自动重连，画面和帧号随收到的 JP
   await expect(warning).toBeHidden()
   await expect(image).toBeVisible()
 })
+
+test('慢速单帧请求等上一帧解码后再取最新画面，允许跳帧', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch
+    const decode = HTMLImageElement.prototype.decode
+    let decoded = 0
+    const decodedAtRequest: number[] = []
+    Object.assign(window, { decodedAtRequest })
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      await new Promise(resolve => setTimeout(resolve, 200))
+      decoded++
+    }
+    window.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (new URL(url, location.href).pathname !== '/video/stream.mjpeg') return original(input, init)
+      const request = new Request(input, init)
+      decodedAtRequest.push(decoded)
+      const attempt = decodedAtRequest.length
+      if (request.headers.get('Accept')?.split(',')[0].trim() !== 'image/jpeg') return new Response(null, { status: 406 })
+      if (attempt > 2) {
+        await new Promise<void>(resolve => window.addEventListener('expire-video', () => resolve(), { once: true }))
+        return new Response(null, { status: 401 })
+      }
+
+      // Let the test inspect the previous image while the next JPEG is incomplete.
+      const canvas = document.createElement('canvas')
+      canvas.width = attempt === 1 ? 16 : 32
+      const jpeg = Uint8Array.from(atob(canvas.toDataURL('image/jpeg').split(',')[1]), c => c.charCodeAt(0))
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(jpeg.subarray(0, 32))
+          const finish = () => {
+            controller.enqueue(jpeg.subarray(32))
+            controller.close()
+          }
+          if (attempt === 1) setTimeout(finish, 250)
+          else window.addEventListener('finish-jpeg', finish, { once: true })
+        },
+      })
+      return new Response(body, { headers: {
+        'Content-Type': 'image/jpeg', 'Content-Length': String(jpeg.length), 'X-Frame-Seq': attempt === 1 ? '7' : '25',
+      } })
+    }
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const progress = () => page.evaluate(() => (window as Window & { decodedAtRequest?: number[] }).decodedAtRequest)
+  const image = page.getByAltText('目标机视频')
+  await expect.poll(progress).toEqual([0, 1])
+  await expect(image).toBeVisible()
+  await expect(image).toHaveJSProperty('naturalWidth', 16)
+  await expect(page.locator('.stream-sequence')).toHaveText('#000007')
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-jpeg')))
+  await expect.poll(progress).toEqual([0, 1, 2])
+  await expect(image).toHaveJSProperty('naturalWidth', 32)
+  await expect(page.locator('.stream-sequence')).toHaveText('#000025')
+  await page.evaluate(() => window.dispatchEvent(new Event('expire-video')))
+  await expect(page.getByText('会话已结束')).toBeVisible()
+  await expect(image).toHaveCount(0)
+})
+
+test('视频连接数已满时提示原因并自动重试', async ({ page }) => {
+  let full = true
+  await page.route('**/video/stream.mjpeg', route => full ? route.fulfill({ status: 429 }) : route.continue())
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const warning = page.getByText(/视频连接数已满/)
+  await expect(warning).toBeVisible()
+  await expect(page.getByRole('button', { name: '取得控制权' })).toBeDisabled()
+  full = false
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
+  await expect(warning).toBeHidden()
+})
+
+test('首帧解码卡住时提示超时，重连后才能申请控制', async ({ page }) => {
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode
+    HTMLImageElement.prototype.decode = function () {
+      HTMLImageElement.prototype.decode = decode
+      return new Promise<void>(() => {})
+    }
+  })
+  let streams = 0
+  let resume!: () => void
+  const ready = new Promise<void>(resolve => { resume = resolve })
+  await page.route('**/video/stream.mjpeg', async route => {
+    if (++streams > 1) await ready
+    await route.continue()
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const claim = page.getByRole('button', { name: '取得控制权' })
+  await expect(page.getByText(/首帧超时/)).toBeVisible({ timeout: 15000 })
+  await expect(claim).toBeDisabled()
+  await expect(page.getByAltText('目标机视频')).toBeHidden()
+  resume()
+  await expect(page.getByAltText('目标机视频')).toBeVisible()
+  await expect(claim).toBeEnabled()
+  expect(streams).toBe(2)
+})

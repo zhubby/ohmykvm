@@ -3,6 +3,7 @@
 // for boundary strings.
 const headerPattern = /^--frame\r\nContent-Type: image\/jpeg\r\nContent-Length: (\d+)\r\nX-Frame-Seq: (\d+)\r\n\r\n$/i
 const maxFrameBytes = 8 * 1024 * 1024
+class VideoError extends Error {}
 
 async function* frames(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader()
@@ -18,13 +19,13 @@ async function* frames(body: ReadableStream<Uint8Array>) {
       while (cursor < value.length) {
         if (!part) {
           header += String.fromCharCode(value[cursor++])
-          if (header.length > 512) throw new Error('Oversized MJPEG header')
+          if (header.length > 512) throw new VideoError('视频帧头过长')
           if (!header.endsWith('\r\n\r\n')) continue
           const match = headerPattern.exec(header)
           const size = Number(match?.[1])
           const next = Number(match?.[2])
           if (!(size > 0 && size <= maxFrameBytes) || !Number.isSafeInteger(next) || next <= sequence) {
-            throw new Error('Invalid MJPEG header')
+            throw new VideoError('视频帧头无效')
           }
           sequence = next
           part = new Uint8Array(size + 2)
@@ -36,7 +37,7 @@ async function* frames(body: ReadableStream<Uint8Array>) {
         cursor += count
         offset += count
         if (offset === part.length) {
-          if (part[offset - 2] !== 13 || part[offset - 1] !== 10) throw new Error('Invalid MJPEG trailer')
+          if (part[offset - 2] !== 13 || part[offset - 1] !== 10) throw new VideoError('视频帧结尾无效')
           yield { sequence, jpeg: new Blob([part.subarray(0, -2)], { type: 'image/jpeg' }) }
           part = undefined
         }
@@ -47,11 +48,69 @@ async function* frames(body: ReadableStream<Uint8Array>) {
   }
 }
 
+class SessionEnded extends Error {}
+
+// Aborting a fetch does not cancel a pending Image.decode(). Detach the
+// listener after every frame so a long-running stream never accumulates them.
+async function decodeFrame(image: HTMLImageElement, signal: AbortSignal) {
+  let cancel!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+  })
+  try {
+    await Promise.race([image.decode(), cancelled])
+  } catch {
+    image.removeAttribute('src')
+    throw new VideoError('浏览器无法解码视频帧')
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+async function* videoFrames(signal: AbortSignal) {
+  let last = -1
+  while (!signal.aborted) {
+    const start = performance.now()
+    const response = await fetch('/video/stream.mjpeg', {
+      cache: 'no-store', signal, headers: { Accept: 'image/jpeg, multipart/x-mixed-replace' },
+    })
+    if (response.status === 401) throw new SessionEnded()
+    if (response.status === 429) throw new VideoError('视频连接数已满')
+    if (response.status === 503) throw new VideoError('采集画面暂不可用')
+    if (!response.ok) throw new VideoError(`视频请求失败（HTTP ${response.status}）`)
+    const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    if (type === 'multipart/x-mixed-replace' && response.body) {
+      yield* frames(response.body)
+      return
+    }
+    if (type !== 'image/jpeg') throw new VideoError('视频响应格式不受支持')
+    const length = Number(response.headers.get('Content-Length'))
+    const seq = response.headers.get('X-Frame-Seq')
+    const sequence = Number(seq)
+    if (!seq || !Number.isSafeInteger(sequence) || sequence < 0 ||
+        !Number.isSafeInteger(length) || length <= 0 || length > maxFrameBytes) {
+      throw new VideoError('视频帧头无效')
+    }
+    const jpeg = await response.blob()
+    if (jpeg.size !== length) throw new VideoError('视频帧不完整')
+    // Backpressure extends all the way to the browser. Ask for the latest
+    // capture only after decoding this one. Duplicates never reset the watchdog.
+    if (sequence > last) {
+      last = sequence
+      yield { sequence, jpeg }
+    }
+    const wait = 100 - (performance.now() - start)
+    if (wait > 0) await new Promise(resolve => window.setTimeout(resolve, wait))
+  }
+}
+
 export function playMjpeg(
   image: HTMLImageElement,
   onFrame: (sequence: number | null) => void,
   onSessionEnd: () => void,
   onDark: (dark: boolean) => void,
+  onError: (message: string) => void,
 ) {
   let stopped = false
   let request: AbortController | undefined
@@ -93,22 +152,14 @@ export function playMjpeg(
     let deadline = window.setTimeout(abort, 10000)
     let received = 0
     try {
-      const response = await fetch('/video/stream.mjpeg', { cache: 'no-store', signal: controller.signal })
-      if (stopped) return
-      if (response.status === 401) {
-        stopped = true
-        onSessionEnd()
-        return
-      }
-      if (!response.ok || !response.body) throw new Error('Video unavailable')
-      for await (const { sequence, jpeg } of frames(response.body)) {
+      for await (const { sequence, jpeg } of videoFrames(controller.signal)) {
         if (controller.signal.aborted) break
         // Keep the displayed image intact while the next JPEG is decoding.
         const next = new Image()
         const nextUrl = URL.createObjectURL(jpeg)
         try {
           next.src = nextUrl
-          await next.decode()
+          await decodeFrame(next, controller.signal)
           if (controller.signal.aborted) break
           image.src = nextUrl
           if (url) URL.revokeObjectURL(url)
@@ -120,13 +171,23 @@ export function playMjpeg(
         // A missing diagnostic must never interrupt playback.
         try { sampleFrame(next) } catch { context = null; onDark(false) }
         // Only a decoded frame in this browser counts as progress.
+        if (!received) onError('')
         onFrame(sequence)
         window.clearTimeout(deadline)
         deadline = window.setTimeout(abort, 4000)
         if (++received >= 2) delay = 250
       }
-    } catch {
-      // Network errors, malformed frames and stalled reads all need a new stream.
+      throw new VideoError('视频流已中断')
+    } catch (error) {
+      if (stopped) return
+      if (error instanceof SessionEnded) {
+        stopped = true
+        onSessionEnd()
+        return
+      }
+      const reason = controller.signal.aborted ? (received ? '视频帧超时' : '首帧超时')
+        : error instanceof VideoError ? error.message : '视频连接失败'
+      onError(reason + '，正在重试…')
     } finally {
       window.clearTimeout(deadline)
       abort()
@@ -144,5 +205,6 @@ export function playMjpeg(
     window.clearTimeout(retry)
     request?.abort()
     clearFrame()
+    onError('')
   }
 }

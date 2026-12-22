@@ -31,7 +31,12 @@ impl CaptureState {
     fn update_capability(&mut self, capability: Capability<VideoCapability>) {
         if self.capability.state != capability.state || self.capability.reason != capability.reason
         {
-            if capability.state != DeviceState::Available {
+            // Waiting for a new first frame is part of recovery. Keep the
+            // failure that triggered it and its original timestamp.
+            if matches!(
+                capability.state,
+                DeviceState::Offline | DeviceState::Degraded
+            ) {
                 self.last_failure = Some((
                     capability
                         .reason
@@ -259,6 +264,37 @@ mod tests {
             .as_deref(),
             Some("frame_timeout")
         );
+    }
+
+    #[test]
+    fn waiting_for_first_frame_during_recovery_preserves_last_failure() {
+        let mode = VideoMode {
+            pixel_format: "MJPG".into(),
+            width: 2,
+            height: 2,
+            fps: 10,
+        };
+        let mut state = CaptureState::offline(mode.clone());
+        for (kind, reason) in [
+            (DeviceState::Offline, "unplugged"),
+            (DeviceState::Degraded, "frame_timeout"),
+        ] {
+            state.update_capability(Capability::unavailable(kind, reason));
+            let failure = state.last_failure.clone();
+            assert_eq!(failure.as_ref().unwrap().0, reason);
+
+            state.update_capability(Capability::unavailable(
+                DeviceState::Unknown,
+                "awaiting_first_frame",
+            ));
+            assert_eq!(state.capability.state, DeviceState::Unknown);
+            assert_eq!(state.last_failure, failure);
+            state.update_capability(Capability::available(VideoCapability {
+                transport: "fixture".into(),
+                modes: vec![mode.clone()],
+            }));
+            assert_eq!(state.last_failure, failure);
+        }
     }
 
     struct Backend {

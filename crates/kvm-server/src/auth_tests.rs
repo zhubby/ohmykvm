@@ -815,3 +815,106 @@ async fn admin_configuration_users_revocation_and_restart_are_enforced() {
     drop(state);
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn hardware_viewer_can_pull_latest_jpeg_without_buffering_a_stream() {
+    let mut state = new_state(true, KEY).unwrap();
+    state.hardware_capture = Some(Arc::new(std::sync::Mutex::new(hardware::CaptureState {
+        capability: kvm_protocol::Capability::unavailable(
+            kvm_protocol::DeviceState::Unknown,
+            "fixture",
+        ),
+        mode: state.configuration.video_mode.clone(),
+        metrics: Default::default(),
+        last_failure: None,
+    })));
+    let initial = state.video.borrow().clone();
+    state.video = watch::channel(initial.clone()).0;
+    state.video_slots = Arc::new(Semaphore::new(1));
+    let app = router(state.clone());
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/v1/auth/login", json!({}), None, None))
+        .await
+        .unwrap();
+    let (cookie, csrf) = cookies(&response);
+    let pull = |cookie: Option<&str>| {
+        let mut req = request("GET", "/video/stream.mjpeg", json!({}), cookie, None);
+        req.headers_mut().insert(
+            header::ACCEPT,
+            HeaderValue::from_static("image/jpeg, multipart/x-mixed-replace"),
+        );
+        app.clone().oneshot(req)
+    };
+    assert_eq!(pull(None).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let legacy = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/video/stream.mjpeg",
+            json!({}),
+            Some(&cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        legacy.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/")
+    );
+    assert_eq!(
+        pull(Some(&cookie)).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(legacy);
+    for seq in [7, 25] {
+        state.video.send_replace(video::Frame {
+            seq,
+            jpeg: initial.jpeg.clone(),
+        });
+        let response = pull(Some(&cookie)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            initial.jpeg.len().to_string()
+        );
+        assert_eq!(response.headers()["x-frame-seq"], seq.to_string());
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(state.video_slots.available_permits(), 0);
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            initial.jpeg
+        );
+        assert_eq!(state.video_slots.available_permits(), 1);
+    }
+    state.video.send_replace(video::Frame {
+        seq: 25,
+        jpeg: Bytes::new(),
+    });
+    assert_eq!(
+        pull(Some(&cookie)).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    state.video.send_replace(initial);
+    let pending = pull(Some(&cookie)).await.unwrap();
+    let logout = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/v1/auth/logout",
+            json!({}),
+            Some(&cookie),
+            Some(&csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert!(pending.into_body().collect().await.is_err());
+    assert_eq!(
+        pull(Some(&cookie)).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}

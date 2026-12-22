@@ -11,6 +11,7 @@ type Props = {
   live: boolean
   onFrame: (sequence: number | null) => void
   onSessionEnd: () => void
+  onError: (message: string) => void
 }
 
 // USB HID keyboard page (0x07). Named rows follow usage order, independent of layout.
@@ -35,7 +36,7 @@ function relative(value: number) {
   return Math.max(-127, Math.min(127, Math.round(value)))
 }
 
-export default function VideoFrame({ ref, available, isControl, send, relinquish, live, onFrame, onSessionEnd }: Props) {
+export default function VideoFrame({ ref, available, isControl, send, relinquish, live, onFrame, onSessionEnd, onError }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [dark, setDark] = useState(false)
@@ -51,8 +52,8 @@ export default function VideoFrame({ ref, available, isControl, send, relinquish
   }, [isControl, send])
 
   useEffect(() => {
-    if (available) return playMjpeg(image.current!, onFrame, onSessionEnd, setDark)
-  }, [available, onFrame, onSessionEnd])
+    if (available) return playMjpeg(image.current!, onFrame, onSessionEnd, setDark, onError)
+  }, [available, onFrame, onSessionEnd, onError])
 
   useEffect(() => {
     const element = frame.current!

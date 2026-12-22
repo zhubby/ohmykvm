@@ -270,6 +270,15 @@ cargo test -p kvm-server --locked read_only_
 最新帧被观察后的时间、HID 最近请求应答耗时与最近设备故障。帧率由服务端序号增量测量，
 既有 `video.fps` 仍表示模拟配置或协商模式，分别通过 `fps_source` 标识。
 观测帧率不等于 HDMI 输入帧率、浏览器渲染帧率或端到端延迟。
+
+硬件模式下，控制台向 `GET /video/stream.mjpeg` 发送
+`Accept: image/jpeg, multipart/x-mixed-replace`，每次返回一张带 `X-Frame-Seq` 和
+`Content-Length` 的最新 JPEG。浏览器解码后再请求下一帧，慢速链路会跳过中间帧。
+画面下方是浏览器解码的帧号，侧栏是服务端采集帧号。代理需保留上述请求头和响应头。
+未优先请求 JPEG 的客户端和模拟器继续使用 MJPEG，`video.viewers` 只统计持续订阅的连接。
+首帧超过 10 秒或后续超过 4 秒没有解码新帧时，控制台清除画面并自动重连。
+若帧号持续增加且提示黑帧，请检查目标机是否休眠和 HDMI 输出状态。
+
 Linux 内存来自 `/proc/self/status` 的当前 VmRSS，macOS 无此来源时明确返回 `null`。
 USB 错误计数和跨进程采集时间尚无可靠来源，保持 `null`。
 模拟模式的 `device.source=independent_fake_device_model` 标识独立故障测试模型，

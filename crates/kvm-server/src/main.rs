@@ -1233,13 +1233,40 @@ async fn send(socket: &mut WebSocket, reply: Value) -> bool {
 async fn video_stream(
     State(state): State<AppState>,
     Extension(session): Extension<Session>,
+    headers: HeaderMap,
 ) -> Response {
-    if state.hardware_capture.is_some() && state.video.borrow().jpeg.is_empty() {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
-    }
     let Ok(slot) = state.video_slots.clone().try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "connection_limit");
     };
+    let write_timeout = Duration::from_secs(state.configuration.video_write_timeout_seconds);
+    if state.hardware_capture.is_some() {
+        let frame = state.video.borrow().clone();
+        if frame.jpeg.is_empty() {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
+        }
+        // Only opt-in clients request a finite response. Generic clients and
+        // existing <img> embeds must continue to receive the multipart stream.
+        if headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|first| first.trim().eq_ignore_ascii_case("image/jpeg"))
+        {
+            return (
+                [
+                    (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+                    (header::CONTENT_LENGTH, HeaderValue::from(frame.jpeg.len())),
+                    (
+                        header::HeaderName::from_static("x-frame-seq"),
+                        HeaderValue::from(frame.seq),
+                    ),
+                    (header::VARY, HeaderValue::from_static("Accept")),
+                ],
+                streaming::jpeg(frame.jpeg, session.ended, slot, write_timeout),
+            )
+                .into_response();
+        }
+    }
     (
         [
             (
@@ -1247,13 +1274,9 @@ async fn video_stream(
                 "multipart/x-mixed-replace; boundary=frame",
             ),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
+            (header::VARY, "Accept"),
         ],
-        streaming::mjpeg(
-            state.video.subscribe(),
-            session.ended,
-            slot,
-            Duration::from_secs(state.configuration.video_write_timeout_seconds),
-        ),
+        streaming::mjpeg(state.video.subscribe(), session.ended, slot, write_timeout),
     )
         .into_response()
 }
