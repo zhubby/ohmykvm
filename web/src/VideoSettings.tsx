@@ -24,7 +24,7 @@ function sameMode(left: VideoMode, right: VideoMode) {
   return left.pixel_format === right.pixel_format && left.width === right.width && left.height === right.height && left.fps === right.fps
 }
 
-export default function VideoSettings({ activeMode }: { activeMode?: { width: number; height: number; fps: number } }) {
+export default function VideoSettings({ activeMode, closeSignal = 0, onOpenChange }: { activeMode?: { width: number; height: number; fps: number }; closeSignal?: number; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(false)
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [modes, setModes] = useState<VideoMode[]>([])
@@ -33,6 +33,10 @@ export default function VideoSettings({ activeMode }: { activeMode?: { width: nu
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
+
+  useEffect(() => {
+    if (closeSignal > 0) setOpen(false)
+  }, [closeSignal])
 
   useEffect(() => {
     if (!open || configuration) return
@@ -61,6 +65,14 @@ export default function VideoSettings({ activeMode }: { activeMode?: { width: nu
   const formats = [...new Set(available.map(mode => mode.pixel_format))]
   const resolutions = [...new Map(available.filter(mode => mode.pixel_format === current?.pixel_format).map(mode => [`${mode.width}x${mode.height}`, mode])).values()]
   const frameRates = available.filter(mode => mode.pixel_format === current?.pixel_format && mode.width === current?.width && mode.height === current?.height)
+
+  const toggleOpen = () => {
+    setOpen(value => {
+      const next = !value
+      onOpenChange?.(next)
+      return next
+    })
+  }
 
   const choose = (next: VideoMode) => {
     setDraft(next)
@@ -104,7 +116,7 @@ export default function VideoSettings({ activeMode }: { activeMode?: { width: nu
   }
 
   return <div className="video-settings-tool">
-    <Button variant="ghost" size="icon" aria-label="视频设置" title="视频设置" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <Button variant="ghost" size="icon" aria-label="视频设置" title="视频设置" aria-expanded={open} onClick={toggleOpen}>
       <Settings2 size={17} />
     </Button>
     {open && <div className="video-settings-panel" role="dialog" aria-label="视频设置面板">

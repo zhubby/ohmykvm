@@ -45,7 +45,9 @@ async function mockConsole(page: Page) {
   await page.route('**/api/v1/configuration', route => route.fulfill({ json: { configuration: configuration(), active_revision: 1, restart_required: false } }))
   await page.route('**/api/v1/capabilities', route => route.fulfill({ json: { video: { state: 'available', value: { modes: [
     { pixel_format: 'MJPG', width: 1280, height: 720, fps: 10 },
+    { pixel_format: 'MJPG', width: 1280, height: 720, fps: 15 },
     { pixel_format: 'MJPG', width: 1920, height: 1080, fps: 30 },
+    { pixel_format: 'MJPG', width: 1920, height: 1080, fps: 60 },
     { pixel_format: 'YUYV', width: 640, height: 480, fps: 30 },
   ] } } } }))
   return control
@@ -77,12 +79,83 @@ test('视频设置集中在画面右侧工具栏并可收起', async ({ page }) 
   await expect(page.getByRole('dialog', { name: '视频设置面板' })).toHaveCount(0)
 })
 
+test('视频设置支持格式、分辨率和帧率切换并提交所选模式', async ({ page }) => {
+  await mockConsole(page)
+  let saved: { video_mode?: { pixel_format: string; width: number; height: number; fps: number } } | undefined
+  await page.route('**/api/v1/configuration', async route => {
+    if (route.request().method() === 'PUT') {
+      saved = route.request().postDataJSON() as typeof saved
+      return route.fulfill({ json: { configuration: { ...configuration(), video_mode: saved?.video_mode, revision: 2 }, restart_required: false } })
+    }
+    return route.fulfill({ json: { configuration: configuration(), active_revision: 1, restart_required: false } })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('由你控制', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '视频设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '视频设置面板' })
+  await expect(settings).toBeVisible()
+
+  await settings.getByRole('group', { name: '视频格式' }).getByRole('button', { name: 'YUYV' }).click()
+  await expect(settings.getByRole('group', { name: '视频分辨率' }).getByRole('button', { name: '640 × 480' })).toHaveClass(/is-selected/)
+  await settings.getByRole('group', { name: '视频格式' }).getByRole('button', { name: 'MJPG' }).click()
+  await settings.getByRole('group', { name: '视频分辨率' }).getByRole('button', { name: '1920 × 1080' }).click()
+  await settings.getByRole('group', { name: '视频帧率' }).getByRole('button', { name: '60 FPS' }).click()
+  await expect(page.getByRole('button', { name: '应用视频模式' })).toBeEnabled()
+  await page.getByRole('button', { name: '应用视频模式' }).click()
+  await expect(page.getByText('视频模式已更新')).toBeVisible()
+  expect(saved).toMatchObject({ video_mode: { pixel_format: 'MJPG', width: 1920, height: 1080, fps: 60 } })
+})
+
+test('工具栏在短屏保持单页、操作按钮同排且面板互斥', async ({ page }) => {
+  await mockConsole(page)
+  await page.setViewportSize({ width: 667, height: 320 })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('由你控制', { exact: true })).toBeVisible()
+
+  const toolbar = page.locator('.floating-tools')
+  const operationButtons = [
+    toolbar.getByRole('button', { name: '锁定指针', exact: true }),
+    toolbar.getByRole('button', { name: '释放控制权', exact: true }),
+    toolbar.getByRole('button', { name: '全屏', exact: true }),
+    toolbar.getByRole('button', { name: '设备状态', exact: true }),
+    toolbar.getByRole('button', { name: '视频设置', exact: true }),
+  ]
+  for (const button of operationButtons) await expect(button).toBeVisible()
+  const boxes = await Promise.all(operationButtons.map(button => button.boundingBox()))
+  expect(boxes.every(Boolean)).toBe(true)
+  const firstY = boxes[0]!.y
+  expect(boxes.every(box => Math.abs(box!.y - firstY) <= 2)).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true)
+
+  await toolbar.getByRole('button', { name: '视频设置', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toBeVisible()
+  await toolbar.getByRole('button', { name: '设备状态', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: '设备状态' })).toBeVisible()
+  await toolbar.getByRole('button', { name: '视频设置', exact: true }).click()
+  await expect(page.getByRole('complementary', { name: '设备状态' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toBeVisible()
+
+  await toolbar.getByRole('button', { name: '收起工具栏', exact: true }).click()
+  await expect(page.getByRole('button', { name: '展开工具栏', exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: '设备状态' })).toHaveCount(0)
+  await toolbar.getByRole('button', { name: '展开工具栏', exact: true }).click()
+  await expect(toolbar.getByRole('button', { name: '视频设置', exact: true })).toBeVisible()
+})
+
 test('工具栏在平板和移动宽度不产生横向溢出', async ({ page }) => {
   await mockConsole(page)
-  for (const width of [320, 620, 768, 1024]) {
-    await page.setViewportSize({ width, height: 900 })
+  for (const [width, height] of [[320, 568], [390, 844], [620, 900], [768, 900], [1024, 900]]) {
+    await page.setViewportSize({ width, height })
     await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('button', { name: '视频设置', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '视频设置', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '视频设置面板' })
+    const bounds = await panel.boundingBox()
+    expect(bounds, `width ${width}`).not.toBeNull()
+    expect(bounds!.x, `width ${width}`).toBeGreaterThanOrEqual(0)
+    expect(bounds!.x + bounds!.width, `width ${width}`).toBeLessThanOrEqual(width)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `width ${width}`).toBe(true)
   }
 })

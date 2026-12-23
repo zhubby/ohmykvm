@@ -44,8 +44,13 @@ function Console() {
   // operator role. Device exclusivity is enforced by the control lease.
   const role: string = 'admin'
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [videoSettingsCloseSignal, setVideoSettingsCloseSignal] = useState(0)
   const [toolsOpen, setToolsOpen] = useState(true)
   const canControl = role === 'admin' || role === 'operator'
+  const toggleDrawer = () => {
+    setDrawerOpen(value => !value)
+    setVideoSettingsCloseSignal(value => value + 1)
+  }
   const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume } =
     useControl(canControl && sequence !== null)
   const screen = useRef<HTMLElement>(null)
@@ -142,21 +147,23 @@ function Console() {
               </div>
               {(statusFailed || notice) && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
               {displayError && <p className="tool-summary-error" role="alert">{displayError}</p>}
-              <span className="footer-version">OhMyKVM / v0.2.0</span>
+              <span className="footer-version">OhMyKVM / v0.2.1</span>
             </div>}
-            {toolsOpen && isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
-              <Crosshair size={17} />
-            </Button>}
-            {toolsOpen && isControl && <Button className="tool-item release-tool" variant="ghost" size="icon" aria-label="释放控制权" title="释放控制权" onClick={pause}>
-              <XCircle size={17} />
-            </Button>}
-            {toolsOpen && <Button className="tool-item" variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
-              {fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
-            </Button>}
-            {toolsOpen && <Button className="tool-item" variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={() => setDrawerOpen(value => !value)}>
-              {drawerOpen ? <X size={17} /> : <PanelRight size={17} />}
-            </Button>}
-            {toolsOpen && <VideoSettings activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />}
+            {toolsOpen && <div className="tool-actions" aria-label="视频工具操作">
+              {isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
+                <Crosshair size={17} />
+              </Button>}
+              {isControl && <Button className="tool-item release-tool" variant="ghost" size="icon" aria-label="释放控制权" title="释放控制权" onClick={pause}>
+                <XCircle size={17} />
+              </Button>}
+              <Button className="tool-item" variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
+                {fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
+              </Button>
+              <Button className="tool-item" variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={toggleDrawer}>
+                {drawerOpen ? <X size={17} /> : <PanelRight size={17} />}
+              </Button>
+              <VideoSettings closeSignal={videoSettingsCloseSignal} onOpenChange={open => { if (open) setDrawerOpen(false) }} activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />
+            </div>}
           </div>
           {drawerOpen && <aside className="device-drawer" aria-label="设备状态">
             <div className="drawer-heading"><div><span className="eyebrow">DEVICE STATUS</span><h2>{simulator ? '模拟器状态' : '设备状态'}</h2></div><Button variant="ghost" size="icon" aria-label="关闭设备状态" onClick={() => setDrawerOpen(false)}><X size={16} /></Button></div>
