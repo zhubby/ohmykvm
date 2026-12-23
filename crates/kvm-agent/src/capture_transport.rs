@@ -25,7 +25,10 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-const HEADER_LIMIT: usize = 4096;
+// Hardware capture devices can advertise every discrete pixel format,
+// resolution, and frame rate combination. Keep the bound finite while
+// allowing the complete capability list to cross the local socket.
+const HEADER_LIMIT: usize = 16 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
@@ -974,6 +977,28 @@ mod tests {
         }
         runtime.shutdown().unwrap();
         assert!(!directory.socket().exists());
+    }
+
+    #[test]
+    fn packet_allows_complete_hardware_capability_list() {
+        let mut modes = Vec::new();
+        for index in 0..128u16 {
+            modes.push(VideoMode {
+                pixel_format: if index % 2 == 0 { "MJPG" } else { "YUYV" }.into(),
+                width: 640 + index,
+                height: 480 + index,
+                fps: 10 + index % 50,
+            });
+        }
+        let mut value = header(1, 0);
+        value.capability = Capability::available(VideoCapability {
+            transport: "v4l2-ctl".into(),
+            modes,
+        });
+        let encoded = serde_json::to_vec(&value).unwrap();
+        assert!(encoded.len() > 4096);
+        assert!(encoded.len() <= HEADER_LIMIT);
+        packet(&value, &[]).unwrap();
     }
 
     #[test]
