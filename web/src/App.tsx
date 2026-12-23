@@ -51,6 +51,16 @@ function Console() {
     setDrawerOpen(value => !value)
     setVideoSettingsCloseSignal(value => value + 1)
   }
+  const toggleTools = () => {
+    setToolsOpen(value => {
+      const next = !value
+      if (!next) {
+        setDrawerOpen(false)
+        setVideoSettingsCloseSignal(signal => signal + 1)
+      }
+      return next
+    })
+  }
   const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume } =
     useControl(canControl && sequence !== null)
   const screen = useRef<HTMLElement>(null)
@@ -133,7 +143,7 @@ function Console() {
               : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
           </span></div>}
           <div className={`floating-tools ${toolsOpen ? 'is-open' : 'is-collapsed'}`} aria-label="视频工具">
-            <Button variant="ghost" size="icon" aria-label={toolsOpen ? '收起工具栏' : '展开工具栏'} title={toolsOpen ? '收起工具栏' : '展开工具栏'} onClick={() => setToolsOpen(value => !value)}>
+            <Button variant="ghost" size="icon" aria-label={toolsOpen ? '收起工具栏' : '展开工具栏'} title={toolsOpen ? '收起工具栏' : '展开工具栏'} onClick={toggleTools}>
               <PanelRight size={17} />
             </Button>
             {toolsOpen && <div className="tool-summary" aria-label="视频与控制状态">
