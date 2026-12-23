@@ -22,7 +22,7 @@ packaging/scripts/quality-gate.sh --soak-seconds 30
 - SQLite 保存会话、配置版本和脱敏审计，支持重启恢复和会话过期清理。旧用户表仅用于迁移兼容。
 - TLS 通过带证书验证的 HTTPS 测试，非回环监听要求 TLS。首次访问自动建立匿名会话。
 - HID 文件后端、Linux 非阻塞打开、独立进程 watchdog 与服务端 IPC 已接入，真实设备行为尚未验证。
-- 匿名会话保留 Origin、CSRF、控制租约和按连接限流。HTTP 集成测试覆盖首访自动建会话、Origin 和 CSRF 校验。
+- 匿名会话保留 CSRF、控制租约和按连接限流。HTTP 集成测试覆盖首访自动建会话、任意来源访问和 CSRF 校验。
 - 已提交扩展门禁通过 103 项 Rust 测试、12 项 Playwright、HTTPS、TCP 慢连接和部署演练。这些短时数据不构成长时验收结论。
 - 注销审计故障、可重试撤销及数据库锁等待期间独立释放均有回归。
 

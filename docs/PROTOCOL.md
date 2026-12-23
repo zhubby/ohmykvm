@@ -42,7 +42,7 @@ REST 错误为 `{"error":"code"}`。WebSocket 输入错误的 `type` 为 `input_
 
 | 错误码 | 含义与处理 |
 | --- | --- |
-| `session_required`、`forbidden`、`origin_denied`、`csrf_invalid` | 会话、来源或 CSRF 检查失败，停止控制并重试状态请求 |
+| `session_required`、`forbidden`、`csrf_invalid` | 会话或 CSRF 检查失败，停止控制并重试状态请求 |
 | `control_busy` | 已有控制者，等待空闲 |
 | `connection_not_found` | 连接不属于当前会话，重新建立 WebSocket |
 | `no_lease`、`lease_invalid` | 租约已结束或不属于本连接，清空本地按键状态 |

@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,7 +18,7 @@ use kvm_security::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,7 +49,6 @@ struct AppState {
     video_slots: Arc<Semaphore>,
     socket_slots: Arc<Semaphore>,
     public_origin: Option<String>,
-    listen_authority: String,
     configuration: Arc<configuration::ServerConfiguration>,
     diagnostics: Arc<diagnostics::Diagnostics>,
 }
@@ -117,7 +116,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map(|settings| settings.origin.clone());
     configure_devices(&mut state)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
-    state.listen_authority = listener.local_addr()?.to_string();
     let dist = std::env::var_os("OHMYKVM_WEB_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
@@ -218,7 +216,6 @@ fn state_with_database(
         )),
         configuration,
         public_origin: None,
-        listen_authority: String::new(),
         control: Arc::new(Mutex::new(Control::default())),
         auth: Arc::new(Mutex::new(AuthState {
             signer,
@@ -294,7 +291,7 @@ fn build_router(state: AppState, dist: PathBuf) -> Router {
         ))
         .route("/healthz", get(health))
         .fallback_service(ServeDir::new(dist))
-        .layer(middleware::from_fn_with_state(state.clone(), local_only))
+        .layer(middleware::from_fn(response_headers))
         .with_state(state)
 }
 
@@ -338,40 +335,10 @@ fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({"error":code}))).into_response()
 }
 
-async fn local_only(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    // HTTP/2 clients may carry the authority in the request URI without a
-    // separate Host header. Tailscale Serve uses this form for its proxy hop.
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .or_else(|| {
-            request
-                .uri()
-                .authority()
-                .map(|authority| authority.as_str())
-        })
-        .unwrap_or_default();
-    let local = host.parse::<Authority>().is_ok_and(|authority| {
-        let name = authority.host().trim_matches(['[', ']']);
-        name == "localhost" || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-    });
-    let origin = headers.get(header::ORIGIN);
-    let check_origin =
-        !request.method().is_safe() || headers.contains_key(header::UPGRADE) || origin.is_some();
-    let expected_origin = state
-        .public_origin
-        .clone()
-        .unwrap_or_else(|| format!("http://{host}"));
-    let host_allowed = match &state.public_origin {
-        Some(origin) => origin
-            .strip_prefix("https://")
-            .is_some_and(|authority| authority == host || state.listen_authority == host),
-        None => local,
-    };
-    if !host_allowed || (check_origin && !origin.is_some_and(|o| o == expected_origin.as_str())) {
-        return error(StatusCode::FORBIDDEN, "origin_denied");
-    }
+async fn response_headers(request: Request, next: Next) -> Response {
+    // The service may be reached through a reverse proxy, Tailscale, a LAN
+    // address, or a public hostname. Request-source filtering is intentionally
+    // disabled. Session cookies and CSRF validation still protect mutations.
     let mut response = next.run(request).await;
     response
         .headers_mut()
@@ -1004,7 +971,7 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn anonymous_mutations_keep_origin_and_csrf_protection() {
+    async fn requests_accept_any_source_but_mutations_keep_csrf_protection() {
         let state = new_state(true, b"anonymous-csrf-test-key").unwrap();
         let app = build_router(state, PathBuf::from("/tmp/ohmykvm-no-console"));
         let response = app
@@ -1013,14 +980,14 @@ mod http_tests {
                 axum::http::Request::builder()
                     .method(axum::http::Method::GET)
                     .uri("/api/v1/status")
-                    .header(header::HOST, HOST)
+                    .header(header::HOST, "any-host.invalid")
                     .header(header::ORIGIN, "http://evil.invalid")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::OK);
 
         let response = app
             .clone()
@@ -1066,5 +1033,10 @@ mod http_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
+            "csrf_invalid"
+        );
     }
 }
