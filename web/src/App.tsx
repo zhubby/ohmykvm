@@ -142,7 +142,7 @@ function Console() {
               </div>
               {(statusFailed || notice) && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
               {displayError && <p className="tool-summary-error" role="alert">{displayError}</p>}
-              <span className="footer-version">OhMyKVM / v0.1.0</span>
+              <span className="footer-version">OhMyKVM / v0.2.0</span>
             </div>}
             {toolsOpen && isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
               <Crosshair size={17} />
