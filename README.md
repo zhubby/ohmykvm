@@ -89,7 +89,7 @@ DRY_RUN=1 RELEASE=target/release ROOT=/tmp/ohmykvm-stage VERSION=next packaging/
 ## 许可证
 
 项目采用 [Apache-2.0](LICENSE)。第三方依赖保留各自授权，发布包附带原始授权文件及来源清单，
-详见[第三方授权说明](docs/THIRD_PARTY.md)。设备设置页支持配置快照，配置重启后生效。
+详见[第三方授权说明](docs/THIRD_PARTY.md)。视频模式可在画面右侧工具栏中调整，配置重启后生效。
 
 ## 设备模式
 

@@ -53,7 +53,7 @@ for (const viewport of viewports) {
     const owner = page.getByText('由你控制', { exact: true })
     const lock = page.getByRole('button', { name: '锁定指针', exact: true })
     const fullscreen = page.getByRole('button', { name: '全屏', exact: true })
-    const settings = page.getByRole('button', { name: '设备设置', exact: true })
+    const settings = page.getByRole('button', { name: '视频设置', exact: true })
 
     await expect(title).toBeVisible()
     await expect(page).toHaveTitle(/^OhMyKVM \/ /)

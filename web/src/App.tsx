@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Cast, Crosshair, Keyboard,
-  Maximize, Minimize, Monitor, Mouse, PanelRight, Radio, Settings2, ShieldCheck, X, XCircle,
+  Maximize, Minimize, Monitor, Mouse, PanelRight, Radio, ShieldCheck, X, XCircle,
 } from 'lucide-react'
 import VideoFrame from './VideoFrame'
-import AdminSettings from './AdminSettings'
+import VideoSettings from './VideoSettings'
 import { useControl } from './useControl'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card'
 
 function Brand() {
   return <div className="brand">
@@ -18,7 +17,7 @@ function Brand() {
 }
 
 export default function App() {
-  // OhMyKVM is intentionally account-free. The API still performs origin
+  // OhMyKVM is intentionally account-free. The API still performs CSRF
   // validation and control-lease arbitration, while the console is available
   // as soon as the page loads.
   const [sessionReady, setSessionReady] = useState(false)
@@ -44,11 +43,11 @@ function Console() {
   // Anonymous access grants the same control capability as the former
   // operator role. Device exclusivity is enforced by the control lease.
   const role: string = 'admin'
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(true)
   const canControl = role === 'admin' || role === 'operator'
-  const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume, relinquish } =
-    useControl(canControl && sequence !== null && !settingsOpen)
+  const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume } =
+    useControl(canControl && sequence !== null)
   const screen = useRef<HTMLElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const video = status?.video
@@ -56,7 +55,7 @@ function Console() {
   const simulator = mode === 'simulator'
   const statusMessage = statusFailed ? '设备状态重连中' : '正在获取设备状态'
   const videoAvailable = !video?.state || video.state === 'available'
-  const live = videoAvailable && sequence !== null && !settingsOpen
+  const live = videoAvailable && sequence !== null
   const controlState = isControl ? '由你控制'
     : !role ? '正在检查控制权限'
     : !canControl || denied ? '当前访问无键鼠权限'
@@ -118,7 +117,7 @@ function Console() {
         <div className="topbar-actions" />
       </div>
     </header>
-    {settingsOpen ? <AdminSettings activeFps={video?.fps} onClose={() => setSettingsOpen(false)} /> : <main className="workspace video-first-workspace">
+    <main className="workspace video-first-workspace">
       <h1 className="console-title">控制台<span className="title-dot" aria-hidden="true">.</span></h1>
       <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
         <div className="video-stage">
@@ -132,24 +131,23 @@ function Console() {
             <div className="overlay-title"><Monitor size={15} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
             <div className={`overlay-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
           </div>
-          <div className="floating-tools" aria-label="视频工具">
-            {isControl && <Button variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
+          <div className={`floating-tools ${toolsOpen ? 'is-open' : 'is-collapsed'}`} aria-label="视频工具">
+            <Button variant="ghost" size="icon" aria-label={toolsOpen ? '收起工具栏' : '展开工具栏'} title={toolsOpen ? '收起工具栏' : '展开工具栏'} onClick={() => setToolsOpen(value => !value)}>
+              <PanelRight size={17} />
+            </Button>
+            {toolsOpen && isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
               <Crosshair size={17} />
             </Button>}
-            {isControl && <Button variant="ghost" size="icon" className="release-tool" aria-label="释放控制权" title="释放控制权" onClick={pause}>
+            {toolsOpen && isControl && <Button className="tool-item release-tool" variant="ghost" size="icon" aria-label="释放控制权" title="释放控制权" onClick={pause}>
               <XCircle size={17} />
             </Button>}
-            <Button variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
+            {toolsOpen && <Button className="tool-item" variant="ghost" size="icon" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFull}>
               {fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
-            </Button>
-            <Button variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={() => setDrawerOpen(value => !value)}>
+            </Button>}
+            {toolsOpen && <Button className="tool-item" variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={() => setDrawerOpen(value => !value)}>
               {drawerOpen ? <X size={17} /> : <PanelRight size={17} />}
-            </Button>
-            {role === 'admin' && <Button variant="ghost" size="icon" aria-label="设备设置" title="设备设置" onClick={() => {
-              relinquish()
-              if (document.pointerLockElement) document.exitPointerLock()
-              setSettingsOpen(true)
-            }}><Settings2 size={17} /></Button>}
+            </Button>}
+            {toolsOpen && <VideoSettings activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />}
           </div>
           <div className="stream-hud">
             <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
@@ -179,6 +177,6 @@ function Console() {
         </div>
       </section>
       <span className="footer-version video-footer-version">OhMyKVM / v0.1.0</span>
-    </main>}
+    </main>
   </div>
 }
