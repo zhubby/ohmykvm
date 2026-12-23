@@ -32,6 +32,17 @@ OHMYKVM_DEV_MODE=1 OHMYKVM_SESSION_KEY=change-this-development-key cargo run --l
 和 MJPEG 视频。修改前端后需重新构建并刷新页面。可通过 `OHMYKVM_LISTEN=127.0.0.1:8888`
 更换监听端口。按 Ctrl+C 停止服务。
 
+## 文档
+
+`docs/` 由 mdBook 管理，章节入口是 [`docs/SUMMARY.md`](docs/SUMMARY.md)。安装 mdBook 后可在仓库根目录预览或构建文档。
+
+```sh
+mdbook serve docs --open
+mdbook build docs
+```
+
+构建结果写入 `target/mdbook`。文档构建也会在 GitHub Actions 中执行。
+
 模拟器仅接受回环地址。本机模拟器需要显式设置 `OHMYKVM_DEV_MODE=1` 和至少 16 字节的 `OHMYKVM_SESSION_KEY`。
 打开页面即可进入控制台，服务会为浏览器自动建立匿名会话。非回环监听要求启用 TLS，部署方式见[部署与运维](docs/DEPLOYMENT.md)。
 

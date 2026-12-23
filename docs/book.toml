@@ -1,0 +1,14 @@
+[book]
+title = "OhMyKVM 文档"
+authors = ["OhMyKVM maintainers"]
+language = "zh"
+src = "."
+
+[build]
+build-dir = "../target/mdbook"
+
+[output.html]
+default-theme = "ayu"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/zhubby/ohmykvm"
+edit-url-template = "https://github.com/zhubby/ohmykvm/edit/main/docs/{path}"
