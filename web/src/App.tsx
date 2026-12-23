@@ -127,14 +127,23 @@ function Console() {
             {videoAvailable ? videoError || '正在连接视频流…'
               : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}
           </span></div>}
-          <div className="video-overlay-top">
-            <div className="overlay-title"><Monitor size={15} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
-            <div className={`overlay-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
-          </div>
           <div className={`floating-tools ${toolsOpen ? 'is-open' : 'is-collapsed'}`} aria-label="视频工具">
             <Button variant="ghost" size="icon" aria-label={toolsOpen ? '收起工具栏' : '展开工具栏'} title={toolsOpen ? '收起工具栏' : '展开工具栏'} onClick={() => setToolsOpen(value => !value)}>
               <PanelRight size={17} />
             </Button>
+            {toolsOpen && <div className="tool-summary" aria-label="视频与控制状态">
+              <div className="tool-summary-title"><Monitor size={15} /><h2>{hardware ? '采集画面' : simulator ? '模拟画面' : '视频画面'}</h2></div>
+              <div className={`tool-summary-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
+              <div className="tool-summary-metrics">
+                <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
+                <span>{hardware ? 'JPEG' : 'MJPEG'}</span>
+                {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS</span></>}
+                <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
+              </div>
+              {(statusFailed || notice) && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
+              {displayError && <p className="tool-summary-error" role="alert">{displayError}</p>}
+              <span className="footer-version">OhMyKVM / v0.1.0</span>
+            </div>}
             {toolsOpen && isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
               <Crosshair size={17} />
             </Button>}
@@ -149,14 +158,6 @@ function Console() {
             </Button>}
             {toolsOpen && <VideoSettings activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />}
           </div>
-          <div className="stream-hud">
-            <span className={`stream-state ${live ? 'is-live' : ''}`}><span className="status-light" />{live ? 'LIVE' : 'WAITING'}</span>
-            <span>{hardware ? 'JPEG' : 'MJPEG'}</span>
-            {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS</span></>}
-            <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
-          </div>
-          <p className="control-notice-floating" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>
-          {displayError && <p className="display-error" role="alert">{displayError}</p>}
           {drawerOpen && <aside className="device-drawer" aria-label="设备状态">
             <div className="drawer-heading"><div><span className="eyebrow">DEVICE STATUS</span><h2>{simulator ? '模拟器状态' : '设备状态'}</h2></div><Button variant="ghost" size="icon" aria-label="关闭设备状态" onClick={() => setDrawerOpen(false)}><X size={16} /></Button></div>
             <div className={`drawer-control ${isControl ? 'is-active' : ''}`}><span className="status-light" />{controlState}</div>
@@ -176,7 +177,6 @@ function Console() {
           </aside>}
         </div>
       </section>
-      <span className="footer-version video-footer-version">OhMyKVM / v0.1.0</span>
     </main>
   </div>
 }
