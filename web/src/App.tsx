@@ -52,14 +52,12 @@ function Console() {
     setVideoSettingsCloseSignal(value => value + 1)
   }
   const toggleTools = () => {
-    setToolsOpen(value => {
-      const next = !value
-      if (!next) {
-        setDrawerOpen(false)
-        setVideoSettingsCloseSignal(signal => signal + 1)
-      }
-      return next
-    })
+    const next = !toolsOpen
+    setToolsOpen(next)
+    if (!next) {
+      setDrawerOpen(false)
+      setVideoSettingsCloseSignal(signal => signal + 1)
+    }
   }
   const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume } =
     useControl(canControl && sequence !== null)

@@ -113,6 +113,8 @@ test('工具栏在短屏保持单页、操作按钮同排且面板互斥', async
   await expect(page.getByText('由你控制', { exact: true })).toBeVisible()
 
   const toolbar = page.locator('.floating-tools')
+  const drawer = page.getByRole('complementary', { name: '设备状态' })
+  const settings = page.getByRole('dialog', { name: '视频设置面板' })
   const operationButtons = [
     toolbar.getByRole('button', { name: '锁定指针', exact: true }),
     toolbar.getByRole('button', { name: '释放控制权', exact: true }),
@@ -128,34 +130,48 @@ test('工具栏在短屏保持单页、操作按钮同排且面板互斥', async
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true)
 
   await toolbar.getByRole('button', { name: '视频设置', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toBeVisible()
+  await expect(settings).toBeVisible()
   await toolbar.getByRole('button', { name: '设备状态', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toHaveCount(0)
-  await expect(page.getByRole('complementary', { name: '设备状态' })).toBeVisible()
+  await expect(settings).toHaveCount(0)
+  await expect(drawer).toBeVisible()
   await toolbar.getByRole('button', { name: '视频设置', exact: true }).click()
-  await expect(page.getByRole('complementary', { name: '设备状态' })).toHaveCount(0)
-  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toBeVisible()
+  await expect(drawer).toHaveCount(0)
+  await expect(settings).toBeVisible()
 
-  await toolbar.getByRole('button', { name: '收起工具栏', exact: true }).click()
-  await expect(page.getByRole('button', { name: '展开工具栏', exact: true })).toBeVisible()
-  await expect(page.getByRole('dialog', { name: '视频设置面板' })).toHaveCount(0)
-  await expect(page.getByRole('complementary', { name: '设备状态' })).toHaveCount(0)
-  await toolbar.getByRole('button', { name: '展开工具栏', exact: true }).click()
-  await expect(toolbar.getByRole('button', { name: '视频设置', exact: true })).toBeVisible()
+  const collapseAndReopen = async () => {
+    await toolbar.getByRole('button', { name: '收起工具栏', exact: true }).click()
+    await expect(settings).toHaveCount(0)
+    await expect(drawer).toHaveCount(0)
+    await toolbar.getByRole('button', { name: '展开工具栏', exact: true }).click()
+    await expect(toolbar.getByRole('button', { name: '视频设置', exact: true })).toBeVisible()
+    await expect(settings).toHaveCount(0)
+    await expect(drawer).toHaveCount(0)
+  }
+  await collapseAndReopen()
+  await toolbar.getByRole('button', { name: '设备状态', exact: true }).click()
+  await expect(drawer).toBeVisible()
+  await collapseAndReopen()
 })
 
-test('工具栏在平板和移动宽度不产生横向溢出', async ({ page }) => {
+test('短屏、手机和平板的视频设置不溢出且能点击全宽应用按钮', async ({ page }) => {
   await mockConsole(page)
-  for (const [width, height] of [[320, 568], [390, 844], [620, 900], [768, 900], [1024, 900]]) {
+  for (const [width, height] of [[667, 320], [320, 568], [390, 844], [620, 900], [768, 900], [1024, 900]]) {
     await page.setViewportSize({ width, height })
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('button', { name: '视频设置', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '视频设置', exact: true }).click()
     const panel = page.getByRole('dialog', { name: '视频设置面板' })
-    const bounds = await panel.boundingBox()
-    expect(bounds, `width ${width}`).not.toBeNull()
-    expect(bounds!.x, `width ${width}`).toBeGreaterThanOrEqual(0)
-    expect(bounds!.x + bounds!.width, `width ${width}`).toBeLessThanOrEqual(width)
+    await panel.getByRole('button', { name: '15 FPS', exact: true }).click()
+    await expect(panel, `${width}×${height}`).toBeInViewport({ ratio: 1 })
+    const apply = panel.getByRole('button', { name: '应用视频模式' })
+    await apply.click({ trial: true })
+    await expect(apply).toBeInViewport({ ratio: 1 })
+    const contentWidth = await panel.evaluate(element => {
+      const style = getComputedStyle(element)
+      return element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })
+    expect(Math.abs((await apply.boundingBox())!.width - contentWidth), `width ${width}`).toBeLessThanOrEqual(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `width ${width}`).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1), `height ${height}`).toBe(true)
   }
 })
