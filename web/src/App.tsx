@@ -83,6 +83,7 @@ function Console() {
     : !isControl && status?.lease.active ? '对方离开后将自动接管。'
     : locked ? '按 Esc 退出指针锁并暂停输入。'
     : '点击画面即可操作，也可以锁定指针。'
+  const toolNotice = statusFailed || !['键鼠已连接', '控制通道已连接', '键鼠已释放'].includes(notice)
 
   useEffect(() => {
     const lock = () => setLocked(document.pointerLockElement === frame.current)
@@ -153,11 +154,12 @@ function Console() {
                 {video && <><span>{video.width} × {video.height}</span><span>{video.fps} FPS</span></>}
                 <span className="stream-sequence">{live ? '#' + String(sequence).padStart(6, '0') : '等待画面'}</span>
               </div>
-              {(statusFailed || notice) && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
+              {toolNotice && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
               {displayError && <p className="tool-summary-error" role="alert">{displayError}</p>}
               <span className="footer-version">OhMyKVM / v0.2.1</span>
             </div>}
             {toolsOpen && <div className="tool-actions" aria-label="视频工具操作">
+              <VideoSettings closeSignal={videoSettingsCloseSignal} onOpenChange={open => { if (open) setDrawerOpen(false) }} activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />
               {isControl && <Button className="tool-item" variant="ghost" size="icon" aria-label={locked ? '退出指针锁' : '锁定指针'} title={locked ? '退出指针锁' : '锁定指针'} onClick={toggleLock}>
                 <Crosshair size={17} />
               </Button>}
@@ -170,7 +172,6 @@ function Console() {
               <Button className="tool-item" variant="ghost" size="icon" aria-label="设备状态" title="设备状态" onClick={toggleDrawer}>
                 {drawerOpen ? <X size={17} /> : <PanelRight size={17} />}
               </Button>
-              <VideoSettings closeSignal={videoSettingsCloseSignal} onOpenChange={open => { if (open) setDrawerOpen(false) }} activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />
             </div>}
           </div>
           {drawerOpen && <aside className="device-drawer" aria-label="设备状态">
