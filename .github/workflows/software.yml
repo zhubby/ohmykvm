@@ -115,6 +115,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Install ARM64 C compiler for bundled SQLite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - name: Install Rust target and Clippy
         run: |
           rustup toolchain install stable --profile minimal --component clippy --target aarch64-unknown-linux-gnu
