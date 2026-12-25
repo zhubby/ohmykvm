@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Cast, Crosshair, Keyboard,
   Maximize, Minimize, Monitor, Mouse, PanelRight, Radio, ShieldCheck, X, XCircle,
@@ -46,6 +46,22 @@ function Console() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [videoSettingsCloseSignal, setVideoSettingsCloseSignal] = useState(0)
   const [toolsOpen, setToolsOpen] = useState(true)
+  // Frame delivery can run faster than the UI needs to repaint. Coalesce
+  // sequence labels to one React update per compositor tick so status panels
+  // never compete with JPEG decoding or pointer input at higher capture FPS.
+  const sequenceFrame = useRef<number | null>(null)
+  const sequenceRaf = useRef<number | undefined>(undefined)
+  const updateSequence = useCallback((next: number | null) => {
+    sequenceFrame.current = next
+    if (sequenceRaf.current !== undefined) return
+    sequenceRaf.current = window.requestAnimationFrame(() => {
+      sequenceRaf.current = undefined
+      setSequence(sequenceFrame.current)
+    })
+  }, [])
+  useEffect(() => () => {
+    if (sequenceRaf.current !== undefined) window.cancelAnimationFrame(sequenceRaf.current)
+  }, [])
   const canControl = role === 'admin' || role === 'operator'
   const toggleDrawer = () => {
     setDrawerOpen(value => !value)
@@ -136,7 +152,7 @@ function Console() {
       <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
         <div className="video-stage">
           <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
-            send={send} pause={pause} resume={resume} onFrame={setSequence} onError={setVideoError} />
+            send={send} pause={pause} resume={resume} onFrame={updateSequence} onError={setVideoError} />
           {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
             {videoAvailable ? videoError || '正在连接视频流…'
               : video?.state === 'offline' ? '采集代理离线，等待恢复' : '正在等待采集画面…'}

@@ -98,7 +98,12 @@ async function* videoFrames(signal: AbortSignal) {
   let canWait = false
   while (!signal.aborted) {
     const start = performance.now()
-    const headers = new Headers({ Accept: 'image/jpeg, multipart/x-mixed-replace' })
+    // Prefer one persistent multipart response on hardware capture. The
+    // explicit opt-in keeps older servers and one-frame probes compatible.
+    const headers = new Headers({
+      Accept: 'image/jpeg, multipart/x-mixed-replace',
+      'X-Video-Stream': 'continuous',
+    })
     if (canWait) headers.set('X-After-Frame-Seq', String(last))
     const response = await fetch('/video/stream.mjpeg', { cache: 'no-store', signal, headers })
     if (response.status === 429) throw new VideoError('视频连接数已满')
@@ -185,6 +190,8 @@ export function playMjpeg(
         if (controller.signal.aborted) break
         // Keep the displayed image intact while the next JPEG is decoding.
         const next = new Image()
+        next.decoding = 'async'
+        next.fetchPriority = 'high'
         const nextUrl = URL.createObjectURL(jpeg)
         try {
           next.src = nextUrl

@@ -761,13 +761,19 @@ async fn video_stream(
     let write_timeout = Duration::from_secs(state.configuration.video_write_timeout_seconds);
     let mut frames = state.video.subscribe();
     if state.hardware_capture.is_some() {
-        // Only opt-in clients request a finite response. Generic clients and
-        // existing <img> embeds must continue to receive the multipart stream.
-        let single = headers
-            .get(header::ACCEPT)
+        // The browser opts into a persistent multipart response to avoid
+        // opening one HTTP request per JPEG. Keep the finite JPEG response for
+        // older clients and one-frame probes.
+        let continuous = headers
+            .get("x-video-stream")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .is_some_and(|first| first.trim().eq_ignore_ascii_case("image/jpeg"));
+            .is_some_and(|value| value.eq_ignore_ascii_case("continuous"));
+        let single = !continuous
+            && headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(',').next())
+                .is_some_and(|first| first.trim().eq_ignore_ascii_case("image/jpeg"));
         if single
             && let Some(after) = headers
                 .get("x-after-frame-seq")
@@ -802,7 +808,11 @@ async fn video_stream(
                     ),
                     (
                         header::VARY,
-                        HeaderValue::from_static("Accept, X-After-Frame-Seq"),
+                        HeaderValue::from_static("Accept, X-After-Frame-Seq, X-Video-Stream"),
+                    ),
+                    (
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("no-store, no-transform"),
                     ),
                 ],
                 streaming::jpeg(frame.jpeg, session.ended, slot, write_timeout),
@@ -817,7 +827,8 @@ async fn video_stream(
                 "multipart/x-mixed-replace; boundary=frame",
             ),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
-            (header::VARY, "Accept"),
+            (header::CACHE_CONTROL, "no-store, no-transform"),
+            (header::VARY, "Accept, X-Video-Stream"),
         ],
         streaming::mjpeg(frames, session.ended, slot, write_timeout),
     )

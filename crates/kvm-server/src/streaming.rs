@@ -6,16 +6,23 @@ use crate::video::Frame;
 use axum::body::{Body, Bytes};
 use std::{
     io,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, watch};
 
 struct ViewerSlot(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
 impl Drop for ViewerSlot {
     fn drop(&mut self) {
         self.0.lock().expect("viewer slot mutex poisoned").take();
     }
+}
+
+#[derive(Clone)]
+struct MultipartChunk {
+    seq: u64,
+    bytes: Bytes,
 }
 
 // A finite JPEG still occupies a slot until the response is consumed, dropped,
@@ -56,46 +63,84 @@ pub fn mjpeg(
 ) -> Body {
     let mut body_ended = ended.clone();
     frames.mark_changed();
-    let (sender, mut receiver) = mpsc::channel(1);
+    // A watch channel deliberately keeps only the newest encoded part. A
+    // bounded mpsc queue can retain an old JPEG while a client is slow, which
+    // makes the browser display stale video after the network recovers.
+    let (sender, mut receiver) = watch::channel(None::<MultipartChunk>);
     let (cancel, mut cancelled) = watch::channel(());
     let shared_slot = Arc::new(Mutex::new(Some(slot)));
     let body_slot = ViewerSlot(shared_slot.clone());
+    let last_sent = Arc::new(AtomicU64::new(0));
+    let last_delivered = Arc::new(AtomicU64::new(0));
+    let last_progress = Arc::new(Mutex::new(tokio::time::Instant::now()));
+    let watchdog_sent = last_sent.clone();
+    let watchdog_delivered = last_delivered.clone();
+    let watchdog_progress = last_progress.clone();
     tokio::spawn(async move {
         let _slot = ViewerSlot(shared_slot);
         let _cancel = cancel;
+        let mut watchdog = tokio::time::interval(Duration::from_millis(100));
+        watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
+            let event = tokio::select! {
                 biased;
-                _ = ended.changed() => break,
-                _ = sender.closed() => break,
-                result = frames.changed() => if result.is_err() { break; },
+                _ = ended.changed() => 0,
+                _ = sender.closed() => 0,
+                _ = watchdog.tick() => {
+                    let sent = watchdog_sent.load(Ordering::Acquire);
+                    let delivered = watchdog_delivered.load(Ordering::Acquire);
+                    if sent > delivered
+                        && watchdog_progress
+                            .lock()
+                            .expect("stream progress mutex poisoned")
+                            .elapsed() >= write_timeout
+                    {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                result = frames.changed() => {
+                    if result.is_err() { 0 } else { 2 }
+                },
+            };
+            if event == 0 {
+                break;
             }
-            // Do not retain the watch borrow across an await.
+            if event == 1 {
+                continue;
+            }
+            // Do not retain the watch borrow across an await. `changed()`
+            // already marks the value as seen, so inspect it directly here.
             let frame = frames.borrow_and_update().clone();
             if frame.jpeg.is_empty() {
                 break;
             }
-            let chunk = multipart(frame);
-            let delivered = tokio::select! {
-                biased;
-                _ = ended.changed() => break,
-                result = tokio::time::timeout(write_timeout, sender.send(chunk)) => result,
-            };
-            if !matches!(delivered, Ok(Ok(()))) {
-                break;
-            }
+            watchdog_sent.store(frame.seq, Ordering::Release);
+            sender.send_replace(Some(MultipartChunk {
+                seq: frame.seq,
+                bytes: multipart(frame),
+            }));
         }
     });
     Body::from_stream(async_stream::stream! {
         let _slot = body_slot;
         loop {
-            let chunk = tokio::select! {
+            let changed = tokio::select! {
                 biased;
                 _ = body_ended.changed() => break,
                 _ = cancelled.changed() => break,
-                chunk = receiver.recv() => match chunk { Some(chunk) => chunk, None => break },
+                changed = receiver.changed() => match changed { Ok(()) => true, Err(_) => break },
             };
-            yield Ok::<Bytes, io::Error>(chunk);
+            if !changed {
+                continue;
+            }
+            let Some(chunk) = receiver.borrow_and_update().clone() else {
+                continue;
+            };
+            last_delivered.store(chunk.seq, Ordering::Release);
+            *last_progress.lock().expect("stream progress mutex poisoned") = tokio::time::Instant::now();
+            yield Ok::<Bytes, io::Error>(chunk.bytes);
         }
     })
 }

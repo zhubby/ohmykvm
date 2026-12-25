@@ -201,6 +201,8 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
         ref={image}
         alt="目标机视频"
         draggable={false}
+        decoding="async"
+        fetchPriority="high"
         style={{ visibility: live && available ? 'visible' : 'hidden' }}
       />
       {live && dark && <span className="video-dark" role="status">持续收到黑帧，请检查目标机是否休眠或 HDMI 输出是否正常</span>}
