@@ -61,7 +61,11 @@ trap 'exit 143' TERM
 open_soak_session() {
     curl --silent --show-error --fail --connect-timeout 2 --max-time 5 --cookie-jar "$cookies" \
         -H "Host: $ADDRESS" -H "Origin: http://$ADDRESS" \
-        -X POST "http://$ADDRESS/api/v1/auth/login" >/dev/null
+        "http://$ADDRESS/api/v1/status" >/dev/null
+    awk 'NF >= 7 && $7 != "" {
+        if ($6 == "ohmykvm_session") session = 1
+        if ($6 == "ohmykvm_csrf") csrf = 1
+    } END { exit !(session && csrf) }' "$cookies" || { printf 'missing anonymous session cookies\n' >&2; exit 1; }
     # Keep bytes off disk during long runs. Stream failures are checked below.
     curl --silent --show-error --fail --connect-timeout 2 --no-buffer --cookie "$cookies" \
         -H "Host: $ADDRESS" "http://$ADDRESS/video/stream.mjpeg" >/dev/null 2>"$stream_log" &
@@ -70,12 +74,9 @@ open_soak_session() {
 
 close_soak_session() {
     stop_soak_stream
-    csrf=$(awk 'NF >= 7 && $6 == "ohmykvm_csrf" { print $7 }' "$cookies")
-    [[ -n $csrf ]] || { printf 'session has no CSRF cookie\n' >&2; exit 1; }
-    curl --silent --show-error --fail --connect-timeout 2 --max-time 5 \
-        --cookie "$cookies" --cookie-jar "$cookies" \
-        -H "Host: $ADDRESS" -H "Origin: http://$ADDRESS" -H "X-CSRF-Token: $csrf" \
-        -X POST "http://$ADDRESS/api/v1/auth/logout" >/dev/null
+    # The simulator expires anonymous sessions. Drop the client cookies
+    # only after the control probe and stream have both finished.
+    rm -f "$cookies"
 }
 
 check_soak_processes() {
@@ -157,7 +158,6 @@ rotations=0
 while ((SECONDS < end)); do
     check_soak_processes
     if ((SECONDS >= next_rotation)); then
-        # Revoke old sessions before replacing them, well before cookie expiry.
         # Coordinate rotation with a completed control probe so cookies cannot
         # change between its WebSocket handshake and lease request.
         wait "$control_pid"

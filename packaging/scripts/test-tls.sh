@@ -28,7 +28,6 @@ binary = next(item['executable'] for item in map(json.loads, (stage / 'build.jso
 environment = {key: value for key, value in os.environ.items() if not key.startswith('OHMYKVM_')}
 environment.update(OHMYKVM_DEV_MODE='0', OHMYKVM_SESSION_KEY=secrets.token_hex(32),
                    OHMYKVM_DATABASE=str(stage / 'state.sqlite3'))
-credentials = json.dumps({'username': 'tls-test-admin', 'password': secrets.token_urlsafe(24)})
 process = None
 log = (stage / 'server.log').open('w+')
 
@@ -66,13 +65,15 @@ def stop():
             raise RuntimeError('server did not honor SIGTERM')
         process = None
 
-def call(method, path, body=None, tls=False, cookie=None):
+def call(method, path, body=None, tls=False, cookie=None, csrf=None):
     connection = (http.client.HTTPSConnection('localhost', port, timeout=3,
                    context=ssl.create_default_context(cafile=str(stage / 'cert.pem')))
                   if tls else http.client.HTTPConnection('localhost', port, timeout=3))
     headers = {'Origin': origin, 'Content-Type': 'application/json'}
     if cookie:
         headers['Cookie'] = cookie
+    if csrf:
+        headers['X-CSRF-Token'] = csrf
     try:
         connection.request(method, path, body, headers)
         response = connection.getresponse()
@@ -82,18 +83,30 @@ def call(method, path, body=None, tls=False, cookie=None):
 
 try:
     start(False)
-    assert call('POST', '/api/v1/auth/setup', credentials)[0] == 201
+    status, headers, _ = call('GET', '/api/v1/status')
+    assert status == 200
+    cookies = [value for name, value in headers if name.lower() == 'set-cookie']
+    assert len(cookies) == 2 and all('; Secure' not in value for value in cookies)
     stop()
     start(True)
-    assert call('GET', '/api/v1/status', tls=True)[0] == 401
-    status, headers, body = call('POST', '/api/v1/auth/login', credentials, tls=True)
-    assert status == 204, (status, body)
+    status, headers, body = call('GET', '/api/v1/status', tls=True)
+    assert status == 200 and json.loads(body)['mode'] == 'simulator'
     cookies = [value for name, value in headers if name.lower() == 'set-cookie']
-    assert len(cookies) == 2 and all('; Secure' in value for value in cookies)
+    assert len(cookies) == 2 and all('; Secure' in value and 'SameSite=Strict' in value for value in cookies)
+    session = next(value for value in cookies if value.startswith('ohmykvm_session='))
+    csrf = next(value for value in cookies if value.startswith('ohmykvm_csrf='))
+    assert '; HttpOnly' in session and '; HttpOnly' not in csrf
     cookie = '; '.join(value.split(';')[0] for value in cookies)
-    status, _, body = call('GET', '/api/v1/me', tls=True, cookie=cookie)
+    status, headers, body = call('GET', '/api/v1/me', tls=True, cookie=cookie)
     assert status == 200 and json.loads(body)['role'] == 'admin'
-    assert call('POST', '/api/v1/auth/setup', credentials, tls=True)[0] == 403
+    assert not any(name.lower() == 'set-cookie' for name, _ in headers)
+    # A well-formed but absent connection exercises CSRF without granting control.
+    payload = json.dumps({'connection_id': '00000000-0000-0000-0000-000000000000'})
+    status, _, body = call('POST', '/api/v1/control/lease', payload, tls=True, cookie=cookie)
+    assert status == 403 and json.loads(body)['error'] == 'csrf_invalid'
+    status, _, body = call('POST', '/api/v1/control/lease', payload, tls=True, cookie=cookie,
+                           csrf=csrf.split(';')[0].split('=', 1)[1])
+    assert status == 404 and json.loads(body)['error'] == 'connection_not_found'
     print('TLS integration passed with certificate verification, secure cookies and SIGTERM shutdown')
 finally:
     try:

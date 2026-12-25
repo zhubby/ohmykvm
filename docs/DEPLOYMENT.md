@@ -336,16 +336,16 @@ python3 packaging/scripts/package-deb.py \
   --release target/aarch64-unknown-linux-gnu/release \
   --web-dist web/dist \
   --notices-dir target/third-party-notices \
-  --version 0.2.1 \
+  --version 0.2.2 \
   --architecture arm64 \
   --depends 'systemd, python3 (>= 3.9), libc6 (>= 2.36), libgcc-s1' \
-  --output target/releases/ohmykvm_0.2.1_arm64.deb
+  --output target/releases/ohmykvm_0.2.2_arm64.deb
 ```
 
 包内包括 `kvm-server`、`hid-agent`、`capture-agent`、前端资源、systemd 单元、配置示例、Apache-2.0 授权和第三方清单。安装后默认仍是模拟器模式，不会自动启用服务。`systemd-sysusers` 和 `systemd-tmpfiles` 在安装时只处理本项目的账号和目录配置。硬件模式仍需管理员配置 V4L2 设备、`DeviceAllow` 和可选 HID socket，真实硬件验收保留到阶段 8。
 
 先在 Debian 12 ARM64 虚拟机里试装，核对 `dpkg -V ohmykvm` 无输出。再将同一份包复制到板卡，
-核对两端的 SHA-256，执行 `sudo apt install ./ohmykvm_0.2.1_arm64.deb v4l-utils`。
+核对两端的 SHA-256，执行 `sudo apt install ./ohmykvm_0.2.2_arm64.deb v4l-utils`。
 按上文配置环境文件和设备白名单，执行 `sudo systemctl daemon-reload`，再执行
 `sudo systemctl enable --now ohmykvm-capture-agent.service ohmykvm.service`。
 在客户端运行 `ssh -N -L 127.0.0.1:18787:127.0.0.1:8787 radxa@板卡地址`，

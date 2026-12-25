@@ -3,6 +3,7 @@ import {
   Cast, Crosshair, Keyboard,
   Maximize, Minimize, Monitor, Mouse, PanelRight, Radio, ShieldCheck, X, XCircle,
 } from 'lucide-react'
+import { version } from '../package.json'
 import VideoFrame from './VideoFrame'
 import VideoSettings from './VideoSettings'
 import { useControl } from './useControl'
@@ -172,7 +173,7 @@ function Console() {
               </div>
               {toolNotice && <p className="tool-summary-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>}
               {displayError && <p className="tool-summary-error" role="alert">{displayError}</p>}
-              <span className="footer-version">OhMyKVM / v0.2.1</span>
+              <span className="footer-version">OhMyKVM / v{version}</span>
             </div>}
             {toolsOpen && <div className="tool-actions" aria-label="视频工具操作">
               <VideoSettings closeSignal={videoSettingsCloseSignal} onOpenChange={open => { if (open) setDrawerOpen(false) }} activeMode={video ? { width: video.width, height: video.height, fps: video.fps } : undefined} />

@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-agent"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jpeg-encoder",
  "kvm-protocol",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-security"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "base64",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-stream",
  "axum",
