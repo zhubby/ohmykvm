@@ -248,6 +248,7 @@ export function playMjpeg(
   let retry: number | undefined
   let delay = 250
   let url: string | undefined
+  let hasFrame = false
   const sample = document.createElement('canvas')
   sample.width = 64
   sample.height = 36
@@ -273,6 +274,7 @@ export function playMjpeg(
     darkSince = undefined
     onDark(false)
     onFrame(null)
+    hasFrame = false
   }
 
   async function connect() {
@@ -283,6 +285,7 @@ export function playMjpeg(
     let deadline = window.setTimeout(abort, 10000)
     let received = 0
     let useBitmap = false
+    let clearOnFailure = false
     try {
       for await (const { sequence, jpeg } of videoFrames(controller.signal, capture)) {
         if (controller.signal.aborted) break
@@ -307,8 +310,11 @@ export function playMjpeg(
         // Only a decoded frame in this browser counts as progress.
         if (!received) onError('')
         onFrame(sequence)
+        hasFrame = true
         window.clearTimeout(deadline)
-        deadline = window.setTimeout(abort, 4000)
+        // Overlay routes can pause an established TCP stream during a handoff.
+        // Keep the last decoded frame while waiting for recovery.
+        deadline = window.setTimeout(abort, 8000)
         if (++received >= 2) delay = 250
       }
       throw new VideoError('视频流已中断')
@@ -316,12 +322,16 @@ export function playMjpeg(
       if (stopped) return
       const reason = controller.signal.aborted ? (received ? '视频帧超时' : '首帧超时')
         : error instanceof VideoError ? error.message : '视频连接失败'
+      clearOnFailure = error instanceof VideoError && (
+        /HTTP (401|429|503)/.test(error.message) ||
+        /格式|帧头无效|帧不完整|无法解码/.test(error.message)
+      )
       onError(reason + '，正在重试…')
     } finally {
       window.clearTimeout(deadline)
       abort()
       if (!stopped) {
-        clearFrame()
+        if (!hasFrame || clearOnFailure) clearFrame()
         retry = window.setTimeout(connect, delay)
         delay = Math.min(delay * 2, 4000)
       }

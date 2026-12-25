@@ -437,3 +437,45 @@ test('静默停流时仅在采集继续后切到新帧，不清空画面或释�
   await expect(owner).toBeVisible()
   expect(releases).toBe(0)
 })
+
+test('网络瞬断重连期间保留最后画面，恢复后继续播放', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch
+    let streams = 0
+    const canvas = document.createElement('canvas')
+    const bytes = (data: string) => Uint8Array.from(data, c => c.charCodeAt(0))
+    const jpeg = (width: number) => {
+      canvas.width = width
+      canvas.height = 8
+      return atob(canvas.toDataURL('image/jpeg').split(',')[1])
+    }
+    const part = (sequence: number, width: number) => {
+      const data = jpeg(width)
+      return `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${data.length}\r\nX-Frame-Seq: ${sequence}\r\n\r\n${data}\r\n`
+    }
+    Object.assign(window, { streamReconnects: () => streams })
+    window.fetch = async (input, init) => {
+      if (input !== '/video/stream.mjpeg') return original(input, init)
+      streams++
+      const attempt = streams
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes(part(attempt, attempt === 1 ? 16 : 32)))
+          if (attempt > 1) window.setTimeout(() => controller.close(), 50)
+        },
+      })
+      return new Response(body, {
+        headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'X-Frame-Wait': '1' },
+      })
+    }
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const image = page.getByAltText('目标机视频')
+  await expect(image).toHaveJSProperty('naturalWidth', 16)
+  await expect.poll(() => page.evaluate(() => (window as Window & { streamReconnects?: () => number }).streamReconnects?.())).toBe(1)
+  await expect.poll(async () => image.getAttribute('src')).not.toBeNull()
+  await page.waitForTimeout(7000)
+  await expect(image).toHaveJSProperty('naturalWidth', 16)
+  await expect.poll(() => page.evaluate(() => (window as Window & { streamReconnects?: () => number }).streamReconnects?.()), { timeout: 4000 }).toBeGreaterThan(1)
+  await expect(image).toHaveJSProperty('naturalWidth', 32, { timeout: 4000 })
+})
