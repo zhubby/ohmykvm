@@ -46,7 +46,7 @@ async function* frames(reader: ReadableStreamDefaultReader<Uint8Array>) {
 // Drain the multipart response independently of image.decode(). A decoder
 // owns one JPEG and the reader retains only the newest complete successor.
 // Defer creating the Blob until the consumer actually needs that frame.
-async function* latestFrames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+async function* latestFrames(body: ReadableStream<Uint8Array>, signal: AbortSignal, monitor: boolean) {
   let pending: { sequence: number; bytes: Uint8Array<ArrayBuffer> } | undefined
   let wake: (() => void) | undefined
   let finished = false
@@ -79,7 +79,15 @@ async function* latestFrames(body: ReadableStream<Uint8Array>, signal: AbortSign
       } else if (finished) {
         return
       } else {
-        await new Promise<void>(resolve => { wake = resolve })
+        // A stalled multipart response can stay open between two JPEGs or
+        // mid-frame. Let the consumer check capture progress even in silence.
+        let timer: number | undefined
+        await new Promise<void>(resolve => {
+          wake = resolve
+          if (monitor) timer = window.setTimeout(notify, 400)
+        })
+        window.clearTimeout(timer)
+        if (!pending && !finished && !signal.aborted) yield null
       }
     }
   } finally {
@@ -162,17 +170,18 @@ async function* videoFrames(signal: AbortSignal, capture: CaptureSample) {
     if (type === 'multipart/x-mixed-replace' && response.body) {
       const canSwitch = !pulling && response.headers.get('X-Frame-Wait') === '1'
       let switchToPull = false
-      for await (const frame of latestFrames(response.body, signal)) {
+      for await (const frame of latestFrames(response.body, signal, canSwitch)) {
         // A newly opened stream may start with the last single JPEG.
-        if (frame.sequence <= last) continue
+        if (frame && frame.sequence <= last) continue
         const sample = capture()
         // Status is sampled independently and may already be old, so this
         // is a lower bound on network lag. Ignore small arrival jitter.
         if (canSwitch && last >= 0 && sample && sample.fps > 0 &&
-            sample.seq - frame.sequence >= Math.max(3, Math.ceil(sample.fps * 0.35))) {
+            sample.seq - (frame?.sequence ?? last) >= Math.max(3, Math.ceil(sample.fps * 0.35))) {
           switchToPull = true
           break
         }
+        if (!frame) continue
         last = frame.sequence
         yield frame
       }

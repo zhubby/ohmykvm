@@ -369,3 +369,71 @@ for (const highRtt of [false, true]) {
     expect(releases).toBe(0)
   })
 }
+
+test('静默停流时仅在采集继续后切到新帧，不清空画面或释放控制', async ({ page }) => {
+  let releases = 0
+  page.on('request', req => {
+    if (req.method() === 'DELETE' && req.url().endsWith('/control/lease')) releases++
+  })
+  await page.addInitScript(() => {
+    const original = window.fetch
+    const trace = { polls: 0, streams: 0, cancelled: 0, after: '', blank: false, seq: 100 }
+    Object.assign(window, { trace })
+    const canvas = document.createElement('canvas')
+    const jpeg = (width: number) => {
+      canvas.width = width
+      return atob(canvas.toDataURL('image/jpeg').split(',')[1])
+    }
+    const bytes = (data: string) => Uint8Array.from(data, c => c.charCodeAt(0))
+    window.addEventListener('capture-progress', () => {
+      trace.seq = 145
+      const image = document.querySelector('.video-frame img')!
+      new MutationObserver(() => {
+        if (!image.hasAttribute('src') || getComputedStyle(image).visibility === 'hidden') trace.blank = true
+      }).observe(image, { attributes: true })
+    }, { once: true })
+    window.fetch = async (input, init) => {
+      if (input === '/api/v1/status') {
+        const status = await (await original(input, init)).json()
+        trace.polls++
+        return Response.json({ ...status, mode: 'hardware', video: { ...status.video, seq: trace.seq, fps: 30 } })
+      }
+      if (input !== '/video/stream.mjpeg') return original(input, init)
+      const headers = new Headers(init?.headers)
+      if (headers.has('X-Video-Stream')) {
+        trace.streams++
+        const data = jpeg(16)
+        return new Response(new ReadableStream({
+          start(controller) {
+            const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${data.length}\r\nX-Frame-Seq: 100\r\n\r\n${data}\r\n`
+            controller.enqueue(bytes(part + '--frame\r\nContent-Type: image/jpeg\r\n'))
+          },
+          cancel() { trace.cancelled++ },
+        }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'X-Frame-Wait': '1' } })
+      }
+      trace.after ||= headers.get('X-After-Frame-Seq') ?? ''
+      const data = jpeg(32)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      return new Response(bytes(data), { headers: {
+        'Content-Type': 'image/jpeg', 'Content-Length': String(data.length),
+        'X-Frame-Seq': String(trace.seq), 'X-Frame-Wait': '1',
+      } })
+    }
+  })
+  const trace = () => page.evaluate(() => (window as Window & {
+    trace?: { polls: number; streams: number; cancelled: number; after: string; blank: boolean }
+  }).trace!)
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const image = page.getByAltText('目标机视频')
+  const owner = page.getByText('由你控制', { exact: true })
+  await expect(owner).toBeVisible()
+  await expect(image).toHaveJSProperty('naturalWidth', 16)
+  await expect.poll(async () => (await trace()).polls, { intervals: [100] }).toBeGreaterThanOrEqual(2)
+  expect(await trace()).toMatchObject({ streams: 1, cancelled: 0, after: '' })
+  await page.evaluate(() => window.dispatchEvent(new Event('capture-progress')))
+  await expect(image).toHaveJSProperty('naturalWidth', 32, { timeout: 1800 })
+  await expect(page.locator('.stream-sequence')).toHaveText('#000145')
+  expect(await trace()).toMatchObject({ streams: 1, cancelled: 1, after: '100', blank: false })
+  await expect(owner).toBeVisible()
+  expect(releases).toBe(0)
+})
