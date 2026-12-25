@@ -38,17 +38,18 @@ pub trait CaptureBackend {
     fn capability(&self) -> Capability<VideoCapability>;
 }
 
+pub(crate) fn valid_mode(mode: &VideoMode) -> bool {
+    matches!(mode.pixel_format.as_str(), "MJPG" | "YUYV")
+        && mode.width > 0
+        && mode.height > 0
+        && (1..=240).contains(&mode.fps)
+}
+
 pub fn select_mode(
     requested: &VideoMode,
     supported: &[VideoMode],
 ) -> Result<VideoMode, AgentError> {
-    if !matches!(requested.pixel_format.as_str(), "MJPG" | "YUYV")
-        || requested.width == 0
-        || requested.height == 0
-        || requested.fps == 0
-        || requested.fps > 240
-        || !supported.contains(requested)
-    {
+    if !valid_mode(requested) || !supported.contains(requested) {
         return Err(AgentError::InvalidConfiguration(
             "unsupported_capture_mode".into(),
         ));
@@ -365,7 +366,7 @@ impl<R: Read> CaptureBackend for JpegReader<R> {
 /// Parse JPEG boundaries while honoring segment lengths and byte stuffing.
 /// Embedded marker bytes inside APP/COM metadata cannot terminate a frame.
 /// This validates framing and declared dimensions without decoding pixels.
-fn jpeg_length(bytes: &[u8], mode: &VideoMode) -> Result<Option<usize>, &'static str> {
+pub(crate) fn jpeg_length(bytes: &[u8], mode: &VideoMode) -> Result<Option<usize>, &'static str> {
     if bytes.len() < 2 {
         return Ok(None);
     }
@@ -380,9 +381,12 @@ fn jpeg_length(bytes: &[u8], mode: &VideoMode) -> Result<Option<usize>, &'static
         if offset >= bytes.len() {
             return Ok(None);
         }
-        if entropy && bytes[offset] != 0xff {
-            offset += 1;
-            continue;
+        if entropy {
+            // Only markers and stuffed 0xff bytes matter inside scan data.
+            let Some(next) = memchr::memchr(0xff, &bytes[offset..]) else {
+                return Ok(None);
+            };
+            offset += next;
         }
         if bytes[offset] != 0xff {
             return Err("invalid_jpeg");
@@ -624,6 +628,19 @@ mod tests {
         assert_eq!(capture.capability().state, DeviceState::Available);
         assert_eq!(capture.poll_frame(now).err(), Some(AgentError::Offline));
     }
+    #[test]
+    fn scan_data_skips_stuffing_restart_markers_and_partial_markers() {
+        let mut data = jpeg();
+        data.truncate(data.len() - 2);
+        data.resize(READ_CHUNK_BYTES - 1, 0x7f);
+        data.extend_from_slice(&[0xff, 0, 0xd9, 0xff, 0xd4, 0x11, 0xff, 0xff]);
+        assert_eq!(jpeg_length(&data, &mode()), Ok(None));
+        data.push(0xd9);
+        let end = data.len();
+        data.extend_from_slice(&jpeg());
+        assert_eq!(jpeg_length(&data, &mode()), Ok(Some(end)));
+    }
+
     #[test]
     fn v4l2_header_and_payload_allow_single_byte_reads_at_the_size_limit() {
         let now = Instant::now();

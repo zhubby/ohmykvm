@@ -5,49 +5,94 @@ const headerPattern = /^--frame\r\nContent-Type: image\/jpeg\r\nContent-Length: 
 const maxFrameBytes = 8 * 1024 * 1024
 class VideoError extends Error {}
 
-async function* frames(body: ReadableStream<Uint8Array>) {
-  const reader = body.getReader()
+async function* frames(reader: ReadableStreamDefaultReader<Uint8Array>) {
   let header = ''
   let sequence = -1
   let part: Uint8Array<ArrayBuffer> | undefined
   let offset = 0
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) return
-      let cursor = 0
-      while (cursor < value.length) {
-        if (!part) {
-          header += String.fromCharCode(value[cursor++])
-          if (header.length > 512) throw new VideoError('视频帧头过长')
-          if (!header.endsWith('\r\n\r\n')) continue
-          const match = headerPattern.exec(header)
-          const size = Number(match?.[1])
-          const next = Number(match?.[2])
-          if (!(size > 0 && size <= maxFrameBytes) || !Number.isSafeInteger(next) || next <= sequence) {
-            throw new VideoError('视频帧头无效')
-          }
-          sequence = next
-          part = new Uint8Array(size + 2)
-          offset = 0
-          header = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) return
+    let cursor = 0
+    while (cursor < value.length) {
+      if (!part) {
+        header += String.fromCharCode(value[cursor++])
+        if (header.length > 512) throw new VideoError('视频帧头过长')
+        if (!header.endsWith('\r\n\r\n')) continue
+        const match = headerPattern.exec(header)
+        const size = Number(match?.[1])
+        const next = Number(match?.[2])
+        if (!(size > 0 && size <= maxFrameBytes) || !Number.isSafeInteger(next) || next <= sequence) {
+          throw new VideoError('视频帧头无效')
         }
-        const count = Math.min(part.length - offset, value.length - cursor)
-        part.set(value.subarray(cursor, cursor + count), offset)
-        cursor += count
-        offset += count
-        if (offset === part.length) {
-          if (part[offset - 2] !== 13 || part[offset - 1] !== 10) throw new VideoError('视频帧结尾无效')
-          yield { sequence, jpeg: new Blob([part.subarray(0, -2)], { type: 'image/jpeg' }) }
-          part = undefined
-        }
+        sequence = next
+        part = new Uint8Array(size + 2)
+        offset = 0
+        header = ''
+      }
+      const count = Math.min(part.length - offset, value.length - cursor)
+      part.set(value.subarray(cursor, cursor + count), offset)
+      cursor += count
+      offset += count
+      if (offset === part.length) {
+        if (part[offset - 2] !== 13 || part[offset - 1] !== 10) throw new VideoError('视频帧结尾无效')
+        yield { sequence, bytes: part.subarray(0, -2) }
+        part = undefined
       }
     }
-  } finally {
-    reader.releaseLock()
   }
 }
 
+// Drain the multipart response independently of image.decode(). A decoder
+// owns one JPEG and the reader retains only the newest complete successor.
+// Defer creating the Blob until the consumer actually needs that frame.
+async function* latestFrames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  let pending: { sequence: number; bytes: Uint8Array<ArrayBuffer> } | undefined
+  let wake: (() => void) | undefined
+  let finished = false
+  let failure: unknown
+  const reader = body.getReader()
+  const notify = () => { wake?.(); wake = undefined }
+  signal.addEventListener('abort', notify)
+  async function read() {
+    try {
+      for await (const frame of frames(reader)) {
+        if (signal.aborted) break
+        pending = frame
+        notify()
+      }
+    } catch (error) {
+      failure = error
+    } finally {
+      finished = true
+      notify()
+    }
+  }
+  const reading = read()
+  try {
+    while (!signal.aborted) {
+      if (failure) throw failure
+      if (pending) {
+        const { sequence, bytes } = pending
+        pending = undefined
+        yield { sequence, jpeg: new Blob([bytes], { type: 'image/jpeg' }) }
+      } else if (finished) {
+        return
+      } else {
+        await new Promise<void>(resolve => { wake = resolve })
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', notify)
+    // A switch to finite JPEGs leaves the playback signal live. Cancel the
+    // old body explicitly so its TCP backlog and viewer slot are discarded.
+    // cancel() closes the readable side immediately, but its promise can
+    // wait indefinitely for the transport to finish tearing down.
+    void reader.cancel().catch(() => {})
+    await reading
+    reader.releaseLock()
+  }
+}
 
 // Some Chromium builds can leave decode() pending when compositor ticks
 // stop. Decode the same JPEG independently, then stay on that path for this
@@ -93,17 +138,21 @@ async function decodeFrame(image: HTMLImageElement, signal: AbortSignal, useBitm
   }
 }
 
-async function* videoFrames(signal: AbortSignal) {
+type CaptureSample = () => { seq: number; fps: number } | undefined
+
+async function* videoFrames(signal: AbortSignal, capture: CaptureSample) {
   let last = -1
   let canWait = false
+  let pulling = false
+  let healthySince: number | undefined
+  let nextProbe = 0
+  let probeDelay = 5000
   while (!signal.aborted) {
     const start = performance.now()
     // Prefer one persistent multipart response on hardware capture. The
     // explicit opt-in keeps older servers and one-frame probes compatible.
-    const headers = new Headers({
-      Accept: 'image/jpeg, multipart/x-mixed-replace',
-      'X-Video-Stream': 'continuous',
-    })
+    const headers = new Headers({ Accept: 'image/jpeg, multipart/x-mixed-replace' })
+    if (!pulling) headers.set('X-Video-Stream', 'continuous')
     if (canWait) headers.set('X-After-Frame-Seq', String(last))
     const response = await fetch('/video/stream.mjpeg', { cache: 'no-store', signal, headers })
     if (response.status === 429) throw new VideoError('视频连接数已满')
@@ -111,8 +160,31 @@ async function* videoFrames(signal: AbortSignal) {
     if (!response.ok) throw new VideoError(`视频请求失败（HTTP ${response.status}）`)
     const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
     if (type === 'multipart/x-mixed-replace' && response.body) {
-      yield* frames(response.body)
-      return
+      const canSwitch = !pulling && response.headers.get('X-Frame-Wait') === '1'
+      let switchToPull = false
+      for await (const frame of latestFrames(response.body, signal)) {
+        // A newly opened stream may start with the last single JPEG.
+        if (frame.sequence <= last) continue
+        const sample = capture()
+        // Status is sampled independently and may already be old, so this
+        // is a lower bound on network lag. Ignore small arrival jitter.
+        if (canSwitch && last >= 0 && sample && sample.fps > 0 &&
+            sample.seq - frame.sequence >= Math.max(3, Math.ceil(sample.fps * 0.35))) {
+          switchToPull = true
+          break
+        }
+        last = frame.sequence
+        yield frame
+      }
+      if (!switchToPull) return
+      pulling = canWait = true
+      healthySince = undefined
+      // A steady stream can sustain the full frame rate even if an HTTP
+      // round trip per JPEG cannot. Probe again with bounded backoff.
+      if (performance.now() - start >= 10000) probeDelay = 5000
+      nextProbe = performance.now() + probeDelay
+      probeDelay = Math.min(probeDelay * 2, 30000)
+      continue
     }
     if (type !== 'image/jpeg') throw new VideoError('视频响应格式不受支持')
     const length = Number(response.headers.get('Content-Length'))
@@ -130,7 +202,23 @@ async function* videoFrames(signal: AbortSignal) {
     if (sequence > last) {
       last = sequence
       yield { sequence, jpeg }
+      if (pulling) {
+        // Include decode time. Wait for sustained headroom before trying
+        // continuous delivery again, or a brief speed-up can cause flapping.
+        const fps = capture()?.fps
+        const now = performance.now()
+        if (now >= nextProbe) {
+          pulling = false
+        } else if (fps && now - start <= 1250 / fps) {
+          healthySince ??= start
+          if (now - healthySince >= 2000) pulling = false
+        } else {
+          healthySince = undefined
+        }
+      }
       if (canWait) continue
+    } else {
+      healthySince = undefined
     }
     // Older servers and proxies that strip the request header may return
     // the same frame immediately. Keep those requests bounded to 10 Hz.
@@ -144,6 +232,7 @@ export function playMjpeg(
   onFrame: (sequence: number | null) => void,
   onDark: (dark: boolean) => void,
   onError: (message: string) => void,
+  capture: CaptureSample,
 ) {
   let stopped = false
   let request: AbortController | undefined
@@ -186,7 +275,7 @@ export function playMjpeg(
     let received = 0
     let useBitmap = false
     try {
-      for await (const { sequence, jpeg } of videoFrames(controller.signal)) {
+      for await (const { sequence, jpeg } of videoFrames(controller.signal, capture)) {
         if (controller.signal.aborted) break
         // Keep the displayed image intact while the next JPEG is decoding.
         const next = new Image()

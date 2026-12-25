@@ -246,3 +246,126 @@ test('两种解码都卡住时提示首帧超时，重连后仅靠位图解码�
   await expect(page.getByAltText('目标机视频')).toBeVisible()
   expect(streams).toBe(2)
 })
+
+test('连续流跳过解码期间积压的旧帧，仅显示最新完整帧', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch
+    const decode = HTMLImageElement.prototype.decode
+    const widths: number[] = []
+    Object.assign(window, { widths })
+    let stream: ReadableStreamDefaultController<Uint8Array>
+    function part(seq: number) {
+      const canvas = document.createElement('canvas')
+      canvas.width = seq
+      canvas.height = 8
+      const data = atob(canvas.toDataURL('image/jpeg').split(',')[1])
+      return `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${data.length}\r\nX-Frame-Seq: ${seq}\r\n\r\n${data}\r\n`
+    }
+    const bytes = (data: string) => Uint8Array.from(data, c => c.charCodeAt(0))
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      widths.push(this.naturalWidth)
+      if (widths.length !== 1) return
+      // A burst across two chunks, ending in the middle of frame 13.
+      stream.enqueue(bytes(part(2) + part(3)))
+      stream.enqueue(bytes(Array.from({ length: 9 }, (_, i) => part(i + 4)).join('') + part(13).slice(0, 50)))
+      window.addEventListener('finish-part', () => stream.enqueue(bytes(part(13).slice(50))), { once: true })
+      await new Promise(resolve => setTimeout(resolve, 80))
+    }
+    window.fetch = async (input, init) => {
+      if (input !== '/video/stream.mjpeg') return original(input, init)
+      return new Response(new ReadableStream({
+        start(controller) {
+          stream = controller
+          stream.enqueue(bytes(part(1)))
+        },
+      }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' } })
+    }
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const image = page.getByAltText('目标机视频')
+  await expect(image).toHaveJSProperty('naturalWidth', 12)
+  await expect(page.locator('.stream-sequence')).toHaveText('#000012')
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-part')))
+  await expect(image).toHaveJSProperty('naturalWidth', 13)
+  expect(await page.evaluate(() => (window as Window & { widths?: number[] }).widths)).toEqual([1, 12, 13])
+})
+
+for (const highRtt of [false, true]) {
+  test(highRtt ? '高往返延迟下旧流取消挂起也能恢复连续流' : '弱网时自动跳到最新帧，带宽恢复后回到连续流，控制权不中断', async ({ page }) => {
+    let releases = 0
+    page.on('request', request => {
+      if (request.method() === 'DELETE' && request.url().endsWith('/control/lease')) releases++
+    })
+    await page.addInitScript((highRtt: boolean) => {
+      const original = window.fetch
+      const trace = { streams: 0, cancelled: 0, pulls: 0, firstAfter: '', lag: 0, recovered: false }
+      Object.assign(window, { trace })
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 8
+      const jpeg = atob(canvas.toDataURL('image/jpeg').split(',')[1])
+      const bytes = (data: string) => Uint8Array.from(data, c => c.charCodeAt(0))
+      const start = performance.now()
+      const captured = () => 100 + Math.floor((performance.now() - start) / 100)
+      window.addEventListener('recover', () => { trace.recovered = true })
+      window.fetch = async (input, init) => {
+        if (input === '/api/v1/status') {
+          const status = await (await original(input, init)).json()
+          return Response.json({ ...status, mode: 'hardware', video: { ...status.video, seq: captured(), fps: 10 } })
+        }
+        if (input !== '/video/stream.mjpeg') return original(input, init)
+        const request = new Request(input, init)
+        if (request.headers.get('X-Video-Stream') === 'continuous') {
+          trace.streams++
+          let seq = captured()
+          let timer: number
+          const stop = () => { clearInterval(timer); trace.cancelled++ }
+          const body = new ReadableStream({
+            start(controller) {
+              const emit = () => {
+                const part = `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\nX-Frame-Seq: ${seq++}\r\n\r\n${jpeg}\r\n`
+                controller.enqueue(bytes(part))
+              }
+              emit()
+              timer = window.setInterval(emit, trace.recovered ? 100 : 200)
+              request.signal.addEventListener('abort', stop, { once: true })
+            },
+            cancel() {
+              stop()
+              if (highRtt) return new Promise<void>(() => {})
+            },
+          })
+          return new Response(body, { headers: {
+            'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'X-Frame-Wait': '1',
+          } })
+        }
+        if (!trace.pulls++) trace.firstAfter = request.headers.get('X-After-Frame-Seq') ?? ''
+        const seq = captured()
+        await new Promise(resolve => setTimeout(resolve, trace.recovered && !highRtt ? 100 : 200))
+        return new Response(bytes(jpeg), { headers: {
+          'Content-Type': 'image/jpeg', 'Content-Length': String(jpeg.length),
+          'X-Frame-Seq': String(seq), 'X-Frame-Wait': '1',
+        } })
+      }
+      window.setInterval(() => {
+        const displayed = Number(document.querySelector('.stream-sequence')?.textContent?.slice(1))
+        if (displayed) trace.lag = captured() - displayed
+      }, 50)
+    }, highRtt)
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    const trace = () => page.evaluate(() => (window as Window & {
+      trace?: { streams: number; cancelled: number; pulls: number; firstAfter: string; lag: number }
+    }).trace!)
+    const owner = page.getByText('由你控制', { exact: true })
+    await expect(owner).toBeVisible()
+    await expect.poll(async () => (await trace()).cancelled, { timeout: 4500 }).toBe(1)
+    await expect.poll(async () => (await trace()).pulls).toBeGreaterThan(3)
+    expect(Number((await trace()).firstAfter)).toBeGreaterThanOrEqual(100)
+    expect((await trace()).lag).toBeLessThanOrEqual(5)
+    await page.evaluate(() => window.dispatchEvent(new Event('recover')))
+    await expect.poll(async () => (await trace()).streams, { timeout: 7500 }).toBe(2)
+    await expect.poll(async () => (await trace()).lag).toBeLessThanOrEqual(2)
+    await expect(owner).toBeVisible()
+    expect(releases).toBe(0)
+  })
+}

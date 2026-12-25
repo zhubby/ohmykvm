@@ -685,6 +685,7 @@ dependencies = [
  "jpeg-encoder",
  "kvm-protocol",
  "libc",
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",

@@ -40,7 +40,7 @@ mod video;
 
 #[derive(Clone)]
 struct AppState {
-    video: watch::Sender<video::Frame>,
+    video: Arc<watch::Sender<video::Frame>>,
     control: Arc<Mutex<Control>>,
     auth: Arc<Mutex<AuthState>>,
     device: Arc<Mutex<FakeDeviceAgent>>,
@@ -128,7 +128,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let control = state.control.clone();
     let watchdog = tokio::spawn(watch_deadlines_observed(
         control.clone(),
-        Some((state.diagnostics.clone(), state.video.clone())),
+        Some((state.diagnostics.clone(), (*state.video).clone())),
     ));
     let scheme = if tls_settings.is_some() {
         "https"
@@ -209,7 +209,7 @@ fn state_with_database(
         diagnostics: Arc::new(diagnostics::Diagnostics::new(
             *MONOTONIC_START.get_or_init(Instant::now),
         )),
-        video: video::start(),
+        video: Arc::new(video::start()),
         video_slots: Arc::new(Semaphore::new(configuration.max_video_viewers as usize)),
         socket_slots: Arc::new(Semaphore::new(
             configuration.max_control_connections as usize,
@@ -243,7 +243,7 @@ fn configure_devices(state: &mut AppState) -> Result<(), Box<dyn std::error::Err
         return Err("capture socket must be absolute".into());
     }
     let (frames, capture) = hardware::start(path, state.configuration.video_mode.clone());
-    state.video = frames;
+    state.video = Arc::new(frames);
     state.hardware_capture = Some(capture);
     let hid_path = std::env::var_os("OHMYKVM_HID_SOCKET").map(PathBuf::from);
     if hid_path.as_ref().is_some_and(|path| !path.is_absolute()) {
@@ -342,7 +342,8 @@ async fn response_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
         .headers_mut()
         .insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
@@ -759,7 +760,6 @@ async fn video_stream(
         return error(StatusCode::TOO_MANY_REQUESTS, "connection_limit");
     };
     let write_timeout = Duration::from_secs(state.configuration.video_write_timeout_seconds);
-    let mut frames = state.video.subscribe();
     if state.hardware_capture.is_some() {
         // The browser opts into a persistent multipart response to avoid
         // opening one HTTP request per JPEG. Keep the finite JPEG response for
@@ -779,6 +779,7 @@ async fn video_stream(
                 .get("x-after-frame-seq")
                 .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
         {
+            let mut frames = state.video.subscribe();
             // wait_for checks the current value before sleeping, so a capture
             // arriving during subscription cannot be missed. A timeout returns
             // the unchanged sequence, which never resets the playback watchdog.
@@ -789,7 +790,7 @@ async fn video_stream(
                 _ = tokio::time::sleep(Duration::from_millis(500)) => (),
             }
         }
-        let frame = frames.borrow().clone();
+        let frame = state.video.borrow().clone();
         if frame.jpeg.is_empty() {
             return error(StatusCode::SERVICE_UNAVAILABLE, "video_unavailable");
         }
@@ -820,7 +821,7 @@ async fn video_stream(
                 .into_response();
         }
     }
-    (
+    let mut response = (
         [
             (
                 header::CONTENT_TYPE,
@@ -830,9 +831,16 @@ async fn video_stream(
             (header::CACHE_CONTROL, "no-store, no-transform"),
             (header::VARY, "Accept, X-Video-Stream"),
         ],
-        streaming::mjpeg(frames, session.ended, slot, write_timeout),
+        streaming::mjpeg(&state.video, session.ended, slot, write_timeout),
     )
-        .into_response()
+        .into_response();
+    // Only hardware supports switching to fresh, sequence-paced JPEG requests.
+    if state.hardware_capture.is_some() {
+        response
+            .headers_mut()
+            .insert("x-frame-wait", HeaderValue::from_static("1"));
+    }
+    response
 }
 
 #[cfg(test)]
@@ -844,8 +852,7 @@ mod http_tests {
     const HOST: &str = "127.0.0.1:8787";
     const ORIGIN: &str = "http://127.0.0.1:8787";
 
-    #[tokio::test(start_paused = true)]
-    async fn jpeg_waits_only_for_unchanged_frames_and_stops_on_revocation_or_offline() {
+    fn hardware_fixture() -> AppState {
         let mut state = new_state(true, b"integration-test-session-key").unwrap();
         state.hardware_capture = Some(Arc::new(std::sync::Mutex::new(hardware::CaptureState {
             capability: kvm_protocol::Capability::unavailable(
@@ -856,12 +863,61 @@ mod http_tests {
             metrics: Default::default(),
             last_failure: None,
         })));
+        state.video = Arc::new(
+            watch::channel(video::Frame {
+                seq: 7,
+                jpeg: Bytes::from_static(b"jpeg"),
+            })
+            .0,
+        );
+        state.video_slots = Arc::new(Semaphore::new(1));
+        state
+    }
+
+    #[tokio::test]
+    async fn hardware_stream_negotiates_continuous_delivery_and_preserves_headers() {
+        let app = build_router(hardware_fixture(), PathBuf::from("/tmp/ohmykvm-no-console"));
+        for continuous in [true, false] {
+            let mut req = request(axum::http::Method::GET, "/video/stream.mjpeg");
+            req.headers_mut().insert(
+                header::ACCEPT,
+                HeaderValue::from_static("image/jpeg, multipart/x-mixed-replace"),
+            );
+            if continuous {
+                req.headers_mut()
+                    .insert("x-video-stream", HeaderValue::from_static("continuous"));
+            }
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "no-store, no-transform"
+            );
+            assert_eq!(response.headers()["x-frame-wait"], "1");
+            if continuous {
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    "multipart/x-mixed-replace; boundary=frame"
+                );
+                assert_eq!(response.headers()["x-accel-buffering"], "no");
+            } else {
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+                assert_eq!(response.headers()["x-frame-seq"], "7");
+                assert_eq!(
+                    response.into_body().collect().await.unwrap().to_bytes(),
+                    "jpeg"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jpeg_waits_only_for_unchanged_frames_and_stops_on_revocation_or_offline() {
+        let state = hardware_fixture();
         let frame = |seq| video::Frame {
             seq,
             jpeg: Bytes::from_static(b"jpeg"),
         };
-        state.video = watch::channel(frame(7)).0;
-        state.video_slots = Arc::new(Semaphore::new(1));
         let (revoke, ended) = watch::channel(());
         let pull = |after: u64| {
             let session = Session {

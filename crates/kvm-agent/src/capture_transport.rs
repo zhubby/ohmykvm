@@ -3,13 +3,13 @@
 //! and cannot block capture indefinitely. Device ownership remains in the agent.
 use crate::{
     AgentError, CaptureMetrics,
-    capture::{CaptureBackend, MAX_JPEG_BYTES, select_mode},
+    capture::{CaptureBackend, MAX_JPEG_BYTES, jpeg_length, valid_mode},
 };
 use kvm_protocol::{Capability, DeviceState, VideoCapability, VideoMode};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, IoSlice, Read, Write},
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
@@ -81,9 +81,7 @@ impl CaptureRuntime {
                 let mut retry = Instant::now();
                 let mut opening = false;
                 let mut client: Option<UnixStream> = None;
-                let mut pending = Vec::new();
-                let mut offset = 0;
-                let mut began = Instant::now();
+                let mut pending: Option<PendingPacket> = None;
                 let mut last_status = Instant::now() - STATUS_INTERVAL;
                 let mut sequence = 0u64;
                 let mut status = CaptureHeader {
@@ -99,8 +97,7 @@ impl CaptureRuntime {
                         Ok((stream, _)) if client.is_none() => {
                             stream.set_nonblocking(true)?;
                             client = Some(stream);
-                            pending.clear();
-                            offset = 0;
+                            pending = None;
                             last_status = Instant::now() - STATUS_INTERVAL;
                         }
                         Ok((stream, _)) => drop(stream),
@@ -130,73 +127,67 @@ impl CaptureRuntime {
                     }
                     if let Some(capture) = backend.as_mut() {
                         let now = Instant::now();
-                        let frame = capture.poll_frame(now);
-                        if pending.is_empty()
-                            && client.is_some()
-                            && frame.is_ok()
-                            && (matches!(&frame, Ok(Some(_)))
-                                || now.duration_since(last_status) >= STATUS_INTERVAL)
-                        {
-                            let jpeg = match &frame {
-                                Ok(Some(frame)) => frame.jpeg.as_slice(),
-                                _ => &[],
-                            };
-                            if !jpeg.is_empty() {
-                                sequence = sequence.saturating_add(1);
+                        match capture.poll_frame(now) {
+                            Ok(frame)
+                                if pending.is_none()
+                                    && client.is_some()
+                                    && (frame.is_some()
+                                        || now.duration_since(last_status) >= STATUS_INTERVAL) =>
+                            {
+                                let jpeg = frame.map(|frame| frame.jpeg).unwrap_or_default();
+                                if !jpeg.is_empty() {
+                                    sequence = sequence.saturating_add(1);
+                                }
+                                status = CaptureHeader {
+                                    version: 1,
+                                    sequence,
+                                    jpeg_bytes: jpeg.len(),
+                                    mode: capture.mode().clone(),
+                                    metrics: capture.metrics().clone(),
+                                    capability: capture.capability(),
+                                };
+                                pending = Some(PendingPacket::new(&status, jpeg, now)?);
+                                last_status = now;
                             }
-                            status = CaptureHeader {
-                                version: 1,
-                                sequence,
-                                jpeg_bytes: jpeg.len(),
-                                mode: capture.mode().clone(),
-                                metrics: capture.metrics().clone(),
-                                capability: capture.capability(),
-                            };
-                            pending = packet(&status, jpeg)?;
-                            offset = 0;
-                            began = now;
-                            last_status = now;
-                        }
-                        if let Err(error) = frame {
-                            // Never retain a partially written frame from a
-                            // failed device. A new connection starts with status.
-                            if !pending.is_empty() && offset > 0 {
-                                client = None;
+                            Ok(_) => {}
+                            Err(error) => {
+                                // Never retain a partially written frame from a
+                                // failed device. A new connection starts with status.
+                                if pending.take().is_some_and(|packet| packet.offset > 0) {
+                                    client = None;
+                                }
+                                let reported = capture.capability();
+                                let state = if matches!(
+                                    reported.state,
+                                    DeviceState::Offline | DeviceState::Degraded
+                                ) {
+                                    reported.state
+                                } else if error == AgentError::Offline {
+                                    DeviceState::Offline
+                                } else {
+                                    DeviceState::Degraded
+                                };
+                                status = CaptureHeader {
+                                    version: 1,
+                                    sequence,
+                                    jpeg_bytes: 0,
+                                    mode: capture.mode().clone(),
+                                    metrics: capture.metrics().clone(),
+                                    capability: Capability::unavailable(state, error.to_string()),
+                                };
+                                backend = None;
+                                retry = Instant::now() + Duration::from_secs(1);
+                                last_status = Instant::now() - STATUS_INTERVAL;
                             }
-                            pending.clear();
-                            let reported = capture.capability();
-                            let state = if matches!(
-                                reported.state,
-                                DeviceState::Offline | DeviceState::Degraded
-                            ) {
-                                reported.state
-                            } else if error == AgentError::Offline {
-                                DeviceState::Offline
-                            } else {
-                                DeviceState::Degraded
-                            };
-                            status = CaptureHeader {
-                                version: 1,
-                                sequence,
-                                jpeg_bytes: 0,
-                                mode: capture.mode().clone(),
-                                metrics: capture.metrics().clone(),
-                                capability: Capability::unavailable(state, error.to_string()),
-                            };
-                            backend = None;
-                            retry = Instant::now() + Duration::from_secs(1);
-                            last_status = Instant::now() - STATUS_INTERVAL;
                         }
                     }
                     if backend.is_none()
-                        && pending.is_empty()
+                        && pending.is_none()
                         && client.is_some()
                         && last_status.elapsed() >= STATUS_INTERVAL
                     {
-                        pending = packet(&status, &[])?;
-                        offset = 0;
-                        began = Instant::now();
-                        last_status = began;
+                        last_status = Instant::now();
+                        pending = Some(PendingPacket::new(&status, Vec::new(), last_status)?);
                     }
                     if let Some(stream) = client.as_mut() {
                         // A control-plane peer sends no bytes. Reject unexpected
@@ -211,37 +202,15 @@ impl CaptureRuntime {
                         };
                         if closed {
                             client = None;
-                            pending.clear();
-                        } else if !pending.is_empty() {
-                            let count = match stream.write(&pending[offset..]) {
-                                Ok(0) => None,
-                                Ok(count) => Some(count),
-                                Err(error)
-                                    if matches!(
-                                        error.kind(),
-                                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                                    ) =>
-                                {
-                                    Some(0)
-                                }
-                                Err(_) => None,
-                            };
-                            match count {
-                                Some(count) => {
-                                    offset += count;
-                                    if offset == pending.len() {
-                                        pending.clear();
-                                        offset = 0;
-                                    }
-                                }
-                                None => {
+                            pending = None;
+                        } else if let Some(packet) = pending.as_mut() {
+                            match packet.write_next(stream) {
+                                Ok(true) => pending = None,
+                                Ok(false) if packet.began.elapsed() < WRITE_TIMEOUT => {}
+                                _ => {
                                     client = None;
-                                    pending.clear();
+                                    pending = None;
                                 }
-                            }
-                            if !pending.is_empty() && began.elapsed() >= WRITE_TIMEOUT {
-                                client = None;
-                                pending.clear();
                             }
                         }
                     }
@@ -249,7 +218,7 @@ impl CaptureRuntime {
                         &listener,
                         backend.as_ref().and_then(CaptureBackend::frame_fd),
                         client.as_ref(),
-                        !pending.is_empty(),
+                        pending.is_some(),
                     )?;
                 }
                 Ok(())
@@ -401,25 +370,69 @@ fn validate_parent(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn packet(header: &CaptureHeader, jpeg: &[u8]) -> io::Result<Vec<u8>> {
-    if jpeg.len() > MAX_JPEG_BYTES || header.jpeg_bytes != jpeg.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "capture frame too large",
-        ));
+
+/// Keep the original frame allocation through partial writes. The wire format
+/// is still a single length-prefixed JSON header followed by exactly one body.
+struct PendingPacket {
+    header: Vec<u8>,
+    jpeg: Vec<u8>,
+    offset: usize,
+    began: Instant,
+}
+
+impl PendingPacket {
+    fn new(header: &CaptureHeader, jpeg: Vec<u8>, began: Instant) -> io::Result<Self> {
+        if jpeg.len() > MAX_JPEG_BYTES || header.jpeg_bytes != jpeg.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "capture frame too large",
+            ));
+        }
+        let mut encoded = vec![0; 4];
+        serde_json::to_writer(&mut encoded, header).map_err(io::Error::other)?;
+        let size = encoded.len() - 4;
+        if size > HEADER_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "capture header too large",
+            ));
+        }
+        encoded[..4].copy_from_slice(&(size as u32).to_be_bytes());
+        Ok(Self {
+            header: encoded,
+            jpeg,
+            offset: 0,
+            began,
+        })
     }
-    let encoded = serde_json::to_vec(header).map_err(io::Error::other)?;
-    if encoded.len() > HEADER_LIMIT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "capture header too large",
-        ));
+
+    /// One nonblocking write per poll. Return true once both slices were sent.
+    fn write_next(&mut self, stream: &mut impl Write) -> io::Result<bool> {
+        let result = if self.offset < self.header.len() {
+            stream.write_vectored(&[
+                IoSlice::new(&self.header[self.offset..]),
+                IoSlice::new(&self.jpeg),
+            ])
+        } else {
+            stream.write(&self.jpeg[self.offset - self.header.len()..])
+        };
+        match result {
+            Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                self.offset += written;
+                Ok(self.offset == self.header.len() + self.jpeg.len())
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
-    let mut packet = Vec::with_capacity(4 + encoded.len() + jpeg.len());
-    packet.extend_from_slice(&(encoded.len() as u32).to_be_bytes());
-    packet.extend_from_slice(&encoded);
-    packet.extend_from_slice(jpeg);
-    Ok(packet)
 }
 
 /// Synchronous bounded client. Read on a dedicated thread or blocking pool.
@@ -478,7 +491,7 @@ impl CaptureClient {
             || header.jpeg_bytes > MAX_JPEG_BYTES
             || header.sequence < self.last_sequence
             || (header.jpeg_bytes > 0 && header.sequence <= self.last_sequence)
-            || select_mode(&header.mode, std::slice::from_ref(&header.mode)).is_err()
+            || !valid_mode(&header.mode)
             || !valid_capability(&header)
         {
             return Err(io::Error::new(
@@ -510,10 +523,7 @@ fn valid_capability(header: &CaptureHeader) -> bool {
                         && video.transport.len() <= 64
                         && video.modes.len() <= 128
                         && video.modes.contains(&header.mode)
-                        && video
-                            .modes
-                            .iter()
-                            .all(|mode| select_mode(mode, std::slice::from_ref(mode)).is_ok())
+                        && video.modes.iter().all(valid_mode)
                 })
                 && (header.jpeg_bytes == 0
                     || (header.metrics.frames > 0 && header.metrics.last_frame_at_ms.is_some()))
@@ -709,63 +719,11 @@ fn validate_jpeg(bytes: &[u8], mode: &VideoMode) -> io::Result<()> {
             Err(invalid())
         };
     }
-    if !bytes.starts_with(&[0xff, 0xd8]) {
-        return Err(invalid());
+    if jpeg_length(bytes, mode) == Ok(Some(bytes.len())) {
+        Ok(())
+    } else {
+        Err(invalid())
     }
-    let mut offset = 2;
-    let mut entropy = false;
-    let mut dimensions = false;
-    let mut scan = false;
-    while offset < bytes.len() {
-        if entropy && bytes[offset] != 0xff {
-            offset += 1;
-            continue;
-        }
-        if bytes[offset] != 0xff {
-            return Err(invalid());
-        }
-        while offset < bytes.len() && bytes[offset] == 0xff {
-            offset += 1;
-        }
-        let marker = *bytes.get(offset).ok_or_else(invalid)?;
-        offset += 1;
-        if entropy && (marker == 0 || (0xd0..=0xd7).contains(&marker)) {
-            continue;
-        }
-        if marker == 0xd9 {
-            return if dimensions && scan && offset == bytes.len() {
-                Ok(())
-            } else {
-                Err(invalid())
-            };
-        }
-        if matches!(marker, 0 | 0xd8 | 0xd0..=0xd7) {
-            return Err(invalid());
-        }
-        if marker == 1 {
-            continue;
-        }
-        let length_bytes = bytes.get(offset..offset + 2).ok_or_else(invalid)?;
-        let length = usize::from(u16::from_be_bytes([length_bytes[0], length_bytes[1]]));
-        if length < 2 || offset + length > bytes.len() {
-            return Err(invalid());
-        }
-        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-            if length < 8 {
-                return Err(invalid());
-            }
-            let height = u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]);
-            let width = u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]);
-            if (width, height) != (mode.width, mode.height) {
-                return Err(invalid());
-            }
-            dimensions = true;
-        }
-        entropy = marker == 0xda;
-        scan |= entropy;
-        offset += length;
-    }
-    Err(invalid())
 }
 
 #[cfg(test)]
@@ -839,6 +797,12 @@ mod tests {
                 modes: vec![mode()],
             }),
         }
+    }
+    fn packet(header: &CaptureHeader, jpeg: &[u8]) -> io::Result<Vec<u8>> {
+        let mut pending = PendingPacket::new(header, jpeg.to_vec(), Instant::now())?;
+        let mut packet = Vec::new();
+        assert!(pending.write_next(&mut packet)?);
+        Ok(packet)
     }
     fn raw_packet(value: &serde_json::Value, body: &[u8]) -> Vec<u8> {
         let bytes = serde_json::to_vec(value).unwrap();
@@ -977,6 +941,27 @@ mod tests {
         }
         runtime.shutdown().unwrap();
         assert!(!directory.socket().exists());
+    }
+
+    #[test]
+    fn partial_writes_resume_across_prefix_header_and_jpeg_without_copying_the_frame() {
+        let header = header(1, jpeg().len());
+        let encoded = serde_json::to_vec(&header).unwrap();
+        let prefix = (encoded.len() as u32).to_be_bytes();
+        let expected = [prefix.as_slice(), &encoded, &jpeg()].concat();
+        let start = prefix.len() + encoded.len();
+        for split in [1, 4, start - 1, start, start + 1, expected.len() - 1] {
+            let body = jpeg();
+            let original = body.as_ptr();
+            let mut pending = PendingPacket::new(&header, body, Instant::now()).unwrap();
+            assert_eq!(pending.jpeg.as_ptr(), original);
+            let mut received = vec![0; expected.len()];
+            let (mut first, mut last) = received.split_at_mut(split);
+            assert!(!pending.write_next(&mut first).unwrap());
+            assert_eq!(pending.offset, split);
+            assert!(pending.write_next(&mut last).unwrap());
+            assert_eq!(received, expected);
+        }
     }
 
     #[test]

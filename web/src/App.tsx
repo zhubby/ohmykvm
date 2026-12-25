@@ -151,7 +151,7 @@ function Console() {
       <h1 className="console-title">控制台<span className="title-dot" aria-hidden="true">.</span></h1>
       <section className={`screen ${isControl ? 'has-control' : ''}`} ref={screen} aria-label="视频预览">
         <div className="video-stage">
-          <VideoFrame available={videoAvailable} live={live} ref={frame} isControl={isControl}
+          <VideoFrame available={videoAvailable} capture={hardware ? video : undefined} live={live} ref={frame} isControl={isControl}
             send={send} pause={pause} resume={resume} onFrame={updateSequence} onError={setVideoError} />
           {!live && <div className="video-connecting" role="status"><Radio size={24} /><span>
             {videoAvailable ? videoError || '正在连接视频流…'

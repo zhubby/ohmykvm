@@ -5,6 +5,7 @@ import { playMjpeg } from './mjpeg'
 type Props = {
   ref?: Ref<HTMLDivElement>
   available: boolean
+  capture?: { seq: number; fps: number }
   isControl: boolean
   send: (type: string, payload?: Record<string, unknown>) => void
   pause: () => void
@@ -93,7 +94,7 @@ function pointerInput(send: Props['send']) {
   }
 }
 
-export default function VideoFrame({ ref, available, isControl, send, pause, resume, live, onFrame, onError }: Props) {
+export default function VideoFrame({ ref, available, capture, isControl, send, pause, resume, live, onFrame, onError }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [dark, setDark] = useState(false)
@@ -110,8 +111,11 @@ export default function VideoFrame({ ref, available, isControl, send, pause, res
     buttons.current.clear()
   }, [isControl, pointer, send])
 
+  // Status samples must not restart an active video connection.
+  const latestCapture = useRef(capture)
+  useLayoutEffect(() => { latestCapture.current = capture }, [capture])
   useEffect(() => {
-    if (available) return playMjpeg(image.current!, onFrame, setDark, onError)
+    if (available) return playMjpeg(image.current!, onFrame, setDark, onError, () => latestCapture.current)
   }, [available, onFrame, onError])
 
   useLayoutEffect(() => {

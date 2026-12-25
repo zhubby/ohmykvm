@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix="ohmykvm-streaming-") as directory:
                 time.sleep(0.1)
         else:
             raise RuntimeError("server not ready")
-        headers, _ = call("POST", "/api/v1/auth/login")
+        headers, _ = call("GET", "/api/v1/capabilities")
         cookie = "; ".join(value.split(";")[0] for name, value in headers if name.lower() == "set-cookie")
         slow = socket.socket()
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
@@ -60,6 +60,8 @@ with tempfile.TemporaryDirectory(prefix="ohmykvm-streaming-") as directory:
         fast.request("GET", "/video/stream.mjpeg", headers={"Cookie": cookie})
         response = fast.getresponse()
         assert response.status == 200
+        assert response.getheader("Cache-Control") == "no-store, no-transform"
+        assert response.getheader("X-Frame-Wait") is None
         began = time.monotonic()
         first = last = None
         recovered = False
