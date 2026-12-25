@@ -45,6 +45,12 @@ pub struct FileHid<K: Write, M: Write> {
     keyboard: K,
     mouse: M,
     ready: bool,
+    // HID gadget endpoints retain their last report. Avoid rewriting an
+    // unchanged keyboard report for every relative mouse event. A missing
+    // cache means the endpoint must be written before it is considered
+    // synchronized. Mouse reports are never cached because equal relative
+    // movement bytes still represent distinct input events.
+    last_keyboard: Option<[u8; 8]>,
 }
 
 impl<K: Write, M: Write> FileHid<K, M> {
@@ -53,6 +59,7 @@ impl<K: Write, M: Write> FileHid<K, M> {
             keyboard,
             mouse,
             ready: false,
+            last_keyboard: None,
         };
         backend.recover()?;
         Ok(backend)
@@ -79,7 +86,13 @@ impl<K: Write, M: Write> FileHid<K, M> {
         // Always attempt both releases, even if the keyboard is unavailable.
         let keyboard = write_report(&mut self.keyboard, &[0; 8]);
         let mouse = write_report(&mut self.mouse, &[0; 4]);
-        keyboard.and(mouse)
+        let result = keyboard.and(mouse);
+        if result.is_ok() {
+            self.last_keyboard = Some([0; 8]);
+        } else {
+            self.last_keyboard = None;
+        }
+        result
     }
 }
 
@@ -92,10 +105,23 @@ impl<K: Write, M: Write> HidBackend for FileHid<K, M> {
         if !self.ready {
             return Err(AgentError::Offline);
         }
-        let result = write_report(&mut self.keyboard, &report.keyboard)
-            .and_then(|()| write_report(&mut self.mouse, &report.mouse));
+        let result = (|| {
+            // Keep replaying a non-neutral keyboard report with subsequent
+            // input. If the USB host re-enumerates without an observable write
+            // failure, this restores a key that is still held. Neutral reports
+            // are safe to elide because a newly enumerated host starts clear.
+            if report.keyboard != [0; 8] || self.last_keyboard != Some(report.keyboard) {
+                write_report(&mut self.keyboard, &report.keyboard)?;
+                self.last_keyboard = Some(report.keyboard);
+            }
+            // Mouse reports carry relative events, so an identical report is
+            // still a distinct movement or wheel event and must be written.
+            write_report(&mut self.mouse, &report.mouse)?;
+            Ok(())
+        })();
         if result.is_err() {
             self.ready = false;
+            self.last_keyboard = None;
         }
         result
     }
@@ -353,6 +379,52 @@ mod tests {
         assert_eq!(keyboard.0.borrow().writes[1], pressed().keyboard);
         assert_eq!(mouse.0.borrow().writes[1], pressed().mouse);
         assert!(backend.is_ready());
+    }
+
+    #[test]
+    fn unchanged_neutral_keyboard_report_is_not_rewritten_for_mouse_motion() {
+        let keyboard = Sink::default();
+        let mouse = Sink::default();
+        let mut backend = FileHid::new(keyboard.clone(), mouse.clone()).unwrap();
+        backend
+            .write(HidReport {
+                keyboard: [0; 8],
+                mouse: [1, 7, 0, 0],
+            })
+            .unwrap();
+        backend
+            .write(HidReport {
+                keyboard: [0; 8],
+                mouse: [1, 9, 0, 0],
+            })
+            .unwrap();
+        assert_eq!(keyboard.0.borrow().writes, vec![vec![0; 8]]);
+        assert_eq!(
+            mouse.0.borrow().writes,
+            vec![vec![0; 4], vec![1, 7, 0, 0], vec![1, 9, 0, 0]]
+        );
+    }
+
+    #[test]
+    fn held_keyboard_report_is_repeated_after_mouse_motion() {
+        let keyboard = Sink::default();
+        let mouse = Sink::default();
+        let mut backend = FileHid::new(keyboard.clone(), mouse.clone()).unwrap();
+        backend.write(pressed()).unwrap();
+        backend
+            .write(HidReport {
+                keyboard: pressed().keyboard,
+                mouse: [1, 9, 0, 0],
+            })
+            .unwrap();
+        assert_eq!(
+            keyboard.0.borrow().writes,
+            vec![
+                vec![0; 8],
+                pressed().keyboard.to_vec(),
+                pressed().keyboard.to_vec()
+            ]
+        );
     }
 
     #[test]

@@ -246,7 +246,7 @@ mod tests {
                 .unwrap();
         assert_eq!(value["mode"], "hardware");
         assert_eq!(value["video"]["state"], "offline");
-        assert_eq!(value["video"]["fps"], 10);
+        assert_eq!(value["video"]["fps"], 30);
         assert!(value["diagnostics"]["video_observation"]["observed_fps"].is_null());
         assert!(value["diagnostics"]["video_observation"]["capture_timestamp_age_ms"].is_null());
         assert!(value["diagnostics"]["agent_latency_ms"].is_null());

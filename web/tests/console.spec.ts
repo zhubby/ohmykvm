@@ -7,7 +7,7 @@ const image = (page: Page) => page.getByAltText('目标机视频')
 async function openConsole(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   // A streaming MJPEG response need never reach its final load event.
-  await expect(image(page)).toHaveJSProperty('naturalWidth', 1280)
+  await expect(image(page)).toHaveJSProperty('naturalWidth', 1920)
   await expect(image(page)).toBeVisible()
   await expect(page.getByRole('button', { name: /取得控制权|归还控制权/ })).toHaveCount(0)
   await expect(page.locator('.workspace')).not.toContainText('只读')
@@ -170,7 +170,7 @@ test('页面刷新后匿名会话继续显示视频并保持控制租约安全�
   await page.keyboard.down('a')
   await expectInput(page, true, 1, 0)
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await expect(image(page)).toHaveJSProperty('naturalWidth', 1280)
+  await expect(image(page)).toHaveJSProperty('naturalWidth', 1920)
   await expect(owner(page)).toBeVisible()
   await expectInput(page, true, 0, 0)
 })

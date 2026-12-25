@@ -75,7 +75,7 @@ function Console() {
       setVideoSettingsCloseSignal(signal => signal + 1)
     }
   }
-  const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send, pause, resume } =
+  const { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, inputLatency, send, pause, resume } =
     useControl(canControl && sequence !== null)
   const screen = useRef<HTMLElement>(null)
   const frame = useRef<HTMLDivElement>(null)
@@ -202,6 +202,8 @@ function Console() {
               <div><dt>HID 报告总数</dt><dd>{status?.hid.reports ?? '—'}</dd></div>
               <div><dt>{hardware ? '采集帧号' : '视频连接数'}</dt><dd>{hardware ? video?.seq ?? '—' : video?.viewers ?? '—'}</dd></div>
               <div><dt>心跳往返时间</dt><dd>{rtt === null ? '—' : <>{rtt}<small> ms</small></>}</dd></div>
+              <div><dt>输入确认延迟</dt><dd>{inputLatency === null ? '—' : <>{inputLatency.roundTripMs}<small> ms</small></>}</dd></div>
+              <div><dt>服务端处理</dt><dd>{inputLatency?.processingUs === null || inputLatency === null ? '—' : <>{inputLatency.processingUs}<small> μs</small></>}</dd></div>
               <div><dt>视频状态</dt><dd>{live ? 'LIVE' : 'WAITING'}</dd></div>
             </dl>
             <p className="drawer-notice" role="status">{statusFailed ? '设备状态重连中，输入已暂停' : notice}</p>

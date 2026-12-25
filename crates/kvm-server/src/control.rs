@@ -322,6 +322,7 @@ impl Control {
     }
 
     pub fn input(&mut self, owner: Uuid, text: &str) -> Value {
+        let began = std::time::Instant::now();
         let event: Input = match serde_json::from_str(text) {
             Ok(event) => event,
             Err(error) => {
@@ -334,9 +335,17 @@ impl Control {
             }
         };
         let reply = |kind: &str| {
-            json!({
+            let mut response = json!({
                 "type": kind, "request_id":event.request_id, "seq":event.seq, "lease_id":event.lease_id,
-            })
+            });
+            // This is a local diagnostic only. Keep rejection payloads
+            // byte-compatible with protocol v1 clients and expose timing on
+            // successful acknowledgements and heartbeats.
+            if matches!(kind, "input_ack" | "pong") {
+                response["processing_us"] =
+                    json!(began.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
+            }
+            response
         };
         let reject = |error: &str| {
             let mut result = reply("input_error");

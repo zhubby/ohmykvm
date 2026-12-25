@@ -236,7 +236,7 @@ mod tests {
                 configuration.video_mode.height,
                 configuration.video_mode.fps
             ),
-            (1280, 720, 10)
+            (1920, 1080, 30)
         );
     }
 }

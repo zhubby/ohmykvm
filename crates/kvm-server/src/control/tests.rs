@@ -10,7 +10,9 @@ fn message(id: Uuid, seq: u64, kind: &str, payload: Value) -> String {
 fn hold(control: &mut Control, conn: Uuid, lease: Uuid) {
     let key = message(lease, 1, "key_down", json!({"usage":4}));
     let button = message(lease, 2, "mouse_button", json!({"button":0, "down":true}));
-    assert_eq!(control.input(conn, &key)["type"], "input_ack");
+    let key_ack = control.input(conn, &key);
+    assert_eq!(key_ack["type"], "input_ack");
+    assert!(key_ack["processing_us"].is_u64());
     assert_eq!(control.input(conn, &button)["type"], "input_ack");
     assert_eq!(control.status().0["keys_down"], 1);
     assert_eq!(control.status().0["buttons_down"], 1);

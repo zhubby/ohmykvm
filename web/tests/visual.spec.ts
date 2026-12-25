@@ -63,7 +63,7 @@ for (const viewport of viewports) {
     await expect(page.locator('.tool-summary')).toBeVisible()
     await expect(page.locator('.video-overlay-top, .stream-hud, .control-notice-floating, .video-footer-version')).toHaveCount(0)
     await expect.poll(async () => (await tools.boundingBox())?.height ?? Infinity).toBeLessThan(viewport.height * 0.8)
-    await expect(image).toHaveJSProperty('naturalWidth', 1280)
+    await expect(image).toHaveJSProperty('naturalWidth', 1920)
     await expect(owner).toBeVisible()
     await expect(lock).toBeEnabled()
     await expect.poll(async () => {

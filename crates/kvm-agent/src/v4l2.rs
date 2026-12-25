@@ -33,11 +33,11 @@ pub fn hardware_video_mode() -> io::Result<VideoMode> {
     let width = std::env::var("OHMYKVM_CAPTURE_WIDTH")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(1280);
+        .unwrap_or(1920);
     let height = std::env::var("OHMYKVM_CAPTURE_HEIGHT")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(720);
+        .unwrap_or(1080);
     parse_hardware_video_mode(
         Some(OsStr::new(&format)),
         Some(width),
@@ -102,7 +102,7 @@ fn parse_hardware_video_mode(
             ));
         }
     };
-    let fps = match fps.unwrap_or(OsStr::new("10")).to_str() {
+    let fps = match fps.unwrap_or(OsStr::new("30")).to_str() {
         Some(value) => value
             .parse::<u16>()
             .ok()
@@ -122,8 +122,8 @@ fn parse_hardware_video_mode(
     };
     Ok(VideoMode {
         pixel_format: format,
-        width: width.filter(|value| *value > 0).unwrap_or(1280),
-        height: height.filter(|value| *value > 0).unwrap_or(720),
+        width: width.filter(|value| *value > 0).unwrap_or(1920),
+        height: height.filter(|value| *value > 0).unwrap_or(1080),
         fps,
     })
 }
@@ -821,12 +821,12 @@ mod tests {
         }
     }
     #[test]
-    fn hardware_fps_defaults_to_ten_and_only_accepts_supported_rates() {
+    fn hardware_fps_defaults_to_thirty_and_only_accepts_supported_rates() {
         let default = parse_hardware_video_mode(None, None, None, None).unwrap();
         assert_eq!(default.pixel_format, "MJPG");
         assert_eq!(
             (default.width, default.height, default.fps),
-            (1280, 720, 10)
+            (1920, 1080, 30)
         );
         for (value, fps) in [("10", 10), ("20", 20), ("30", 30)] {
             let mode =

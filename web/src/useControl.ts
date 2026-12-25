@@ -9,6 +9,7 @@ type Status = {
 
 type Connection = { id: string; socket: WebSocket }
 type Lease = { id: string; seq: number; socket: WebSocket }
+type InputLatency = { roundTripMs: number; processingUs: number | null }
 
 function csrfToken() {
   return document.cookie.split('; ').find(value => value.startsWith('ohmykvm_csrf='))?.slice('ohmykvm_csrf='.length)
@@ -42,19 +43,33 @@ export function useControl(enabled: boolean) {
   const [activeLease, setActiveLease] = useState<Lease | null>(null)
   const isControl = !!activeLease
   const [rtt, setRtt] = useState<number | null>(null)
+  const [inputLatency, setInputLatency] = useState<InputLatency | null>(null)
   const [notice, setNotice] = useState('正在连接控制通道')
   const connection = useRef<Connection | null>(null)
   const lease = useRef<Lease | null>(null)
   const attempt = useRef(0)
+  const pendingInput = useRef(new Map<string, number>())
+  const latestInputLatency = useRef<InputLatency | null>(null)
+  const lastInputMetricUpdate = useRef(0)
 
   const send = useCallback((type: string, payload: Record<string, unknown> = {}) => {
     const current = lease.current
     if (!current || current.socket.readyState !== WebSocket.OPEN) return
     // Do not queue stale movement ahead of button releases and heartbeats.
     if ((type === 'mouse_move' || type === 'mouse_wheel') && current.socket.bufferedAmount >= 2048) return
+    const requestId = crypto.randomUUID()
+    if (type !== 'ping') {
+      pendingInput.current.set(requestId, performance.now())
+      // A disconnected or stalled peer must never retain an unbounded map.
+      while (pendingInput.current.size > 256) {
+        const oldest = pendingInput.current.keys().next().value
+        if (oldest === undefined) break
+        pendingInput.current.delete(oldest)
+      }
+    }
     current.socket.send(JSON.stringify({
       version: 1, type, payload, seq: ++current.seq, lease_id: current.id,
-      request_id: crypto.randomUUID(), sent_at: Date.now(),
+      request_id: requestId, sent_at: Date.now(),
     }))
   }, [])
 
@@ -68,6 +83,10 @@ export function useControl(enabled: boolean) {
     lease.current = null
     setActiveLease(null)
     setRtt(null)
+    pendingInput.current.clear()
+    latestInputLatency.current = null
+    lastInputMetricUpdate.current = 0
+    setInputLatency(null)
   }, [])
 
   const relinquish = useCallback(() => {
@@ -167,6 +186,26 @@ export function useControl(enabled: boolean) {
           return
         }
         if (!lease.current || lease.current.socket !== socket) return
+        if (msg.request_id && msg.lease_id === lease.current.id) {
+          const started = pendingInput.current.get(msg.request_id)
+          if (started !== undefined) {
+            pendingInput.current.delete(msg.request_id)
+            if (msg.type === 'input_ack') {
+              const sample: InputLatency = {
+                roundTripMs: Math.max(0, Math.round(performance.now() - started)),
+                processingUs: Number.isSafeInteger(msg.processing_us) ? msg.processing_us : null,
+              }
+              latestInputLatency.current = sample
+              const now = performance.now()
+              // Pointer motion can be acknowledged at 150 Hz. Updating React
+              // state for each ack would add work to the input path.
+              if (now - lastInputMetricUpdate.current >= 100) {
+                lastInputMetricUpdate.current = now
+                setInputLatency(sample)
+              }
+            }
+          }
+        }
         if (msg.type === 'input_error' && msg.error === 'rate_limited') {
           if (msg.lease_id && msg.lease_id !== lease.current.id) return
           // Older servers did not identify which event was rejected. A
@@ -271,5 +310,5 @@ export function useControl(enabled: boolean) {
     return () => window.clearInterval(timer)
   }, [isControl, send])
 
-  return { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, send: sendInput, pause, resume, relinquish }
+  return { status, mode, statusFailed, online, foreground, paused, denied, isControl, notice, rtt, inputLatency, send: sendInput, pause, resume, relinquish }
 }

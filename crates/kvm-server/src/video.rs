@@ -13,9 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
-pub const WIDTH: u16 = 1280;
-pub const HEIGHT: u16 = 720;
-pub const FPS: u64 = 10;
+/// The simulator follows the target hardware acceptance mode. Hardware mode
+/// remains selected by the capture card's negotiated capabilities.
+pub const WIDTH: u16 = 1920;
+pub const HEIGHT: u16 = 1080;
+pub const FPS: u64 = 30;
+
+const DESIGN_WIDTH: u32 = 1280;
+const DESIGN_HEIGHT: u32 = 720;
 
 const JPEG_QUALITY: u8 = 82;
 const IDLE_POLL: Duration = Duration::from_millis(25);
@@ -33,20 +38,36 @@ pub struct Frame {
 /// sender clone. Once the caller drops its sender and all receivers disappear, the
 /// worker observes that it is the only sender and exits.
 pub fn start() -> watch::Sender<Frame> {
-    let (sender, initial_receiver) = watch::channel(encode_frame(0));
+    // The simulator pattern is static. Encoding it once avoids copying a
+    // 6.2 MiB RGB buffer and running JPEG compression for every 30 FPS tick.
+    // `Bytes::clone` is reference counted, so each published frame is cheap
+    // while the sequence remains observable to stream clients.
+    let template = encode_frame(0).jpeg;
+    let initial = Frame {
+        jpeg: template.clone(),
+        seq: 0,
+    };
+    let (sender, initial_receiver) = watch::channel(initial);
     drop(initial_receiver);
     let worker_sender = sender.clone();
 
     thread::Builder::new()
         .name("ohmykvm-sim-video".to_owned())
-        .spawn(move || run_worker(worker_sender, encode_frame))
+        .spawn(move || {
+            run_worker(worker_sender, move |seq| Frame {
+                jpeg: template.clone(),
+                seq,
+            })
+        })
         .expect("video simulator thread must start");
 
     sender
 }
 
 fn run_worker(sender: watch::Sender<Frame>, mut encode: impl FnMut(u64) -> Frame) {
-    let interval = Duration::from_millis(1_000 / FPS);
+    // Keep the cadence at the requested rate instead of truncating 1/30 s to
+    // 33 ms, which would gradually run the simulator above 30 FPS.
+    let interval = Duration::from_nanos(1_000_000_000 / FPS);
     let mut seq = 1u64;
 
     loop {
@@ -191,7 +212,10 @@ fn draw_dynamic_overlay(rgb: &mut [u8], seq: u64) {
         rgb,
         92,
         600,
-        &format!("FRAME {:06}   1280x720   MJPEG   {:02} FPS", seq, FPS),
+        &format!(
+            "FRAME {:06}   {}x{}   MJPEG   {:02} FPS",
+            seq, WIDTH, HEIGHT, FPS
+        ),
         2,
         (142, 157, 157),
     );
@@ -213,10 +237,10 @@ fn fill(rgb: &mut [u8], color: (u8, u8, u8)) {
 }
 
 fn rect(rgb: &mut [u8], x: u32, y: u32, width: u32, height: u32, color: (u8, u8, u8)) {
-    let x_start = x.min(WIDTH as u32);
-    let y_start = y.min(HEIGHT as u32);
-    let x_end = (x + width).min(WIDTH as u32);
-    let y_end = (y + height).min(HEIGHT as u32);
+    let x_start = design_x(x).min(WIDTH as u32);
+    let y_start = design_y(y).min(HEIGHT as u32);
+    let x_end = design_x(x.saturating_add(width)).min(WIDTH as u32);
+    let y_end = design_y(y.saturating_add(height)).min(HEIGHT as u32);
     for row in y_start..y_end {
         for column in x_start..x_end {
             let offset = ((row * WIDTH as u32 + column) * 3) as usize;
@@ -226,6 +250,7 @@ fn rect(rgb: &mut [u8], x: u32, y: u32, width: u32, height: u32, color: (u8, u8,
 }
 
 fn line(rgb: &mut [u8], x0: u32, y0: u32, x1: u32, y1: u32, color: (u8, u8, u8)) {
+    let (x0, y0, x1, y1) = (design_x(x0), design_y(y0), design_x(x1), design_y(y1));
     let (mut x, mut y) = (x0 as i32, y0 as i32);
     let dx = (x1 as i32 - x0 as i32).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
@@ -260,22 +285,35 @@ fn circle(
     color: (u8, u8, u8),
     filled: bool,
 ) {
-    let radius_squared = (radius * radius) as i32;
-    let y_end = (center_y + radius).min(HEIGHT as u32 - 1);
-    let x_end = (center_x + radius).min(WIDTH as u32 - 1);
-    for y in center_y.saturating_sub(radius)..=y_end {
-        for x in center_x.saturating_sub(radius)..=x_end {
-            let dx = x as i32 - center_x as i32;
-            let dy = y as i32 - center_y as i32;
+    let center_x = design_x(center_x);
+    let center_y = design_y(center_y);
+    let radius_x = design_x(radius);
+    let radius_y = design_y(radius);
+    let radius_product = radius_x as i64 * radius_y as i64;
+    let radius_squared = radius_product * radius_product;
+    let y_end = (center_y + radius_y).min(HEIGHT as u32 - 1);
+    let x_end = (center_x + radius_x).min(WIDTH as u32 - 1);
+    for y in center_y.saturating_sub(radius_y)..=y_end {
+        for x in center_x.saturating_sub(radius_x)..=x_end {
+            let dx = (x as i64 - center_x as i64) * radius_y as i64;
+            let dy = (y as i64 - center_y as i64) * radius_x as i64;
             let distance = dx * dx + dy * dy;
             if (filled && distance <= radius_squared)
-                || (!filled && (distance - radius_squared).abs() < radius as i32 * 2)
+                || (!filled && (distance - radius_squared).abs() < radius_product * 2)
             {
                 let offset = ((y * WIDTH as u32 + x) * 3) as usize;
                 rgb[offset..offset + 3].copy_from_slice(&[color.0, color.1, color.2]);
             }
         }
     }
+}
+
+fn design_x(value: u32) -> u32 {
+    value.saturating_mul(WIDTH as u32) / DESIGN_WIDTH
+}
+
+fn design_y(value: u32) -> u32 {
+    value.saturating_mul(HEIGHT as u32) / DESIGN_HEIGHT
 }
 
 fn text(rgb: &mut [u8], x: u32, y: u32, value: &str, scale: u32, color: (u8, u8, u8)) {
