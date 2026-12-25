@@ -39,6 +39,8 @@
 
 REST 错误为 `{"error":"code"}`。WebSocket 输入错误的 `type` 为 `input_error`，
 可解析的消息附回原 `request_id`、`seq` 和 `lease_id`，客户端不得自动重放输入。
+成功的 `input_ack` 和 `pong` 可以附带 `processing_us`，表示服务端处理该消息所用的本地微秒数。
+该字段仅用于诊断，不代表浏览器到 USB 设备的完整端到端延迟。
 
 | 错误码 | 含义与处理 |
 | --- | --- |

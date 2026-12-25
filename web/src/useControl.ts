@@ -49,7 +49,6 @@ export function useControl(enabled: boolean) {
   const lease = useRef<Lease | null>(null)
   const attempt = useRef(0)
   const pendingInput = useRef(new Map<string, number>())
-  const latestInputLatency = useRef<InputLatency | null>(null)
   const lastInputMetricUpdate = useRef(0)
 
   const send = useCallback((type: string, payload: Record<string, unknown> = {}) => {
@@ -84,7 +83,6 @@ export function useControl(enabled: boolean) {
     setActiveLease(null)
     setRtt(null)
     pendingInput.current.clear()
-    latestInputLatency.current = null
     lastInputMetricUpdate.current = 0
     setInputLatency(null)
   }, [])
@@ -195,7 +193,6 @@ export function useControl(enabled: boolean) {
                 roundTripMs: Math.max(0, Math.round(performance.now() - started)),
                 processingUs: Number.isSafeInteger(msg.processing_us) ? msg.processing_us : null,
               }
-              latestInputLatency.current = sample
               const now = performance.now()
               // Pointer motion can be acknowledged at 150 Hz. Updating React
               // state for each ack would add work to the input path.
